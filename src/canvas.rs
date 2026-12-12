@@ -1,0 +1,272 @@
+//! Bind the viewport to NSH Canvas. NSH owns font shaping, drawing and input.
+use ghostty_vt::{
+    render::{Colors, CursorVisualStyle, ImageLayer},
+    style::{RgbColor, StyleColor, Underline},
+    terminal::Scrollbar,
+};
+use nsh_core::{canvas::CanvasTextBaseline, prelude::*};
+use std::time::Duration;
+
+use crate::{
+    FAMILY, FONT_SIZE, LINE_HEIGHT as H, Widget, input, pointer::Pointer, screen::Frame,
+    session::Highlight,
+};
+
+fn color(c: RgbColor) -> Hsla {
+    rgb(u32::from_be_bytes([0, c.r, c.g, c.b])).into()
+}
+
+fn resolve(value: StyleColor, default: RgbColor, colors: &Colors) -> Hsla {
+    color(match value {
+        StyleColor::None => default,
+        StyleColor::Rgb(c) => c,
+        StyleColor::Palette(i) => colors.palette[usize::from(i.0)],
+    })
+}
+
+struct Overlay {
+    bounds: Bounds<Points>,
+    focused: bool,
+    blink: bool,
+    marked: Option<String>,
+    matches: Vec<Highlight>,
+    scroll: Scrollbar,
+}
+
+fn draw(frame: &Frame, w: f32, overlay: Overlay) -> Painter {
+    let colors = &frame.colors;
+    let bg = color(colors.background);
+    let fg = color(colors.foreground);
+    let width = overlay.bounds.size.width.0;
+    let height = overlay.bounds.size.height.0;
+    let mut p = Painter::new()
+        .text_baseline(CanvasTextBaseline::Middle)
+        .fill_color(bg)
+        .fill_rect(0., 0., width, height);
+    p = frame.images.paint(p, ImageLayer::BelowBackground, w, H);
+    for (row, line) in frame.lines.iter().enumerate() {
+        let y = row as f32 * H;
+        for run in &line.runs {
+            let s = run.style;
+            if s.inverse || s.bg_color != StyleColor::None {
+                let fill = if s.inverse {
+                    resolve(s.fg_color, colors.foreground, colors)
+                } else {
+                    resolve(s.bg_color, colors.background, colors)
+                };
+                p = p
+                    .fill_color(fill)
+                    .fill_rect(run.col as f32 * w, y, run.width as f32 * w, H);
+            }
+        }
+        if let Some((a, b)) = line.selection {
+            p = p.fill_color(rgb(0x5794ef).opacity(0.43)).fill_rect(
+                a as f32 * w,
+                y,
+                (b - a + 1) as f32 * w,
+                H,
+            );
+        }
+    }
+    for m in &overlay.matches {
+        let tint = if m.current { 0xff912d } else { 0xffcb3a };
+        p = p.fill_color(rgb(tint).opacity(0.52));
+        for row in m.start.y..=m.end.y {
+            let left = if row == m.start.y {
+                m.start.x as f32 * w
+            } else {
+                0.
+            };
+            let right = if row == m.end.y {
+                (m.end.x + 1) as f32 * w
+            } else {
+                width
+            };
+            p = p.fill_rect(left, row as f32 * H, right - left, H);
+        }
+    }
+    p = frame.images.paint(p, ImageLayer::BelowText, w, H);
+    let fonts = ["", "bold ", "italic ", "italic bold "]
+        .map(|prefix| format!("{prefix}{FONT_SIZE}px {FAMILY}"));
+    let mut font = None;
+    let mut fill = None;
+    for (row, line) in frame.lines.iter().enumerate() {
+        let y = row as f32 * H;
+        for run in &line.runs {
+            let s = run.style;
+            if s.invisible {
+                continue;
+            }
+            let idx = usize::from(s.bold) + 2 * usize::from(s.italic);
+            if font != Some(idx) {
+                font = Some(idx);
+                p = p.font(&fonts[idx]);
+            }
+            let mut ink = if s.inverse {
+                resolve(s.bg_color, colors.background, colors)
+            } else {
+                resolve(s.fg_color, colors.foreground, colors)
+            };
+            if s.faint {
+                ink = ink.opacity(0.6);
+            }
+            if fill != Some(ink) {
+                fill = Some(ink);
+                p = p.fill_color(ink);
+            }
+            let x = run.col as f32 * w;
+            let span = run.width as f32 * w;
+            p = p.fill_text_max_width(&run.text, x, y + H * 0.5, px(span));
+            if s.underline != Underline::None {
+                p = p.fill_rect(x, y + H - 2., span, 1.);
+            }
+            if s.strikethrough {
+                p = p.fill_rect(x, y + H * 0.5, span, 1.);
+            }
+            if s.overline {
+                p = p.fill_rect(x, y, span, 1.);
+            }
+        }
+    }
+    p = frame.images.paint(p, ImageLayer::AboveText, w, H);
+    let cursor = frame.cursor;
+    if let Some(pos) = cursor.viewport {
+        let x = pos.x as f32 * w;
+        let y = pos.y as f32 * H;
+        if let Some(marked) = overlay.marked.filter(|s| !s.is_empty()) {
+            let length = measure_text(&fonts[0], &marked).0.max(w);
+            let left = x.min((width - length).max(0.));
+            p = p
+                .fill_color(bg)
+                .fill_rect(left, y, length, H)
+                .font(&fonts[0])
+                .fill_color(fg)
+                .fill_text(&marked, left, y + H * 0.5)
+                .fill_rect(left, y + H - 1., length, 1.);
+        } else if cursor.visible && (!cursor.blinking || overlay.blink || !overlay.focused) {
+            let ink = colors.cursor.map(color).unwrap_or(fg);
+            let shape = if overlay.focused {
+                cursor.visual_style
+            } else {
+                CursorVisualStyle::BlockHollow
+            };
+            p = match shape {
+                CursorVisualStyle::Bar => p.fill_color(ink).fill_rect(x, y, 2., H),
+                CursorVisualStyle::Underline => p.fill_color(ink).fill_rect(x, y + H - 2., w, 2.),
+                CursorVisualStyle::BlockHollow => {
+                    p.stroke_color(ink).line_width(1.).stroke_rect(bounds(
+                        point(px(x + 0.5), px(y + 0.5)),
+                        size(px(w - 1.), px(H - 1.)),
+                    ))
+                }
+                _ => p.fill_color(ink.opacity(0.55)).fill_rect(x, y, w, H),
+            };
+        }
+    }
+    let bar = overlay.scroll;
+    if bar.offset + bar.len < bar.total {
+        let thumb = (height * bar.len as f32 / bar.total as f32)
+            .max(12.)
+            .min(height);
+        let y = (height - thumb) * bar.offset as f32 / (bar.total - bar.len) as f32;
+        p = p
+            .fill_color(fg.opacity(0.4))
+            .fill_rect(width - 4., y, 4., thumb);
+    }
+    p
+}
+
+pub fn view(w: Widget) -> impl IntoElement {
+    let pointer = Pointer::new(w);
+    let extent = signal(Bounds::<Points>::default());
+    let resize_timer: Stored<Option<Spawned<()>>> = stored(None);
+    let blink = signal(true);
+    set_interval(Duration::from_millis(530), move || {
+        if w.focused.get_untracked()
+            && w.run(|s| {
+                s.screen
+                    .read(&s.vt, |f| f.cursor.visible && f.cursor.blinking)
+            }) == Some(true)
+        {
+            blink.update(|b| *b = !*b);
+        }
+    });
+    let layer = canvas(move || {
+        w.revision.get();
+        let focused = w.focused.get();
+        let marked = w.composition.get();
+        let bounds = extent.get();
+        let blink = blink.get();
+        w.run(|s| {
+            let overlay = Overlay {
+                bounds,
+                focused,
+                marked,
+                blink,
+                matches: s.highlights()?,
+                scroll: s.vt.scrollbar()?,
+            };
+            s.screen.read(&s.vt, |f| draw(f, w.width, overlay))
+        })
+        .unwrap_or_default()
+    })
+    .absolute()
+    .inset_0()
+    .pointer_events(PointerEvents::None);
+    let pane = nsh_core::element::view()
+        .relative()
+        .w_full()
+        .h_full()
+        .overflow_hidden()
+        .label("Terminal")
+        .on_layout(move |b: &Bounds<Points>| {
+            if b.size == extent.get_untracked().size {
+                return;
+            }
+            extent.set(*b);
+            let cols = ((b.size.width.0 / w.width) as u16).max(1);
+            let rows = ((b.size.height.0 / H) as u16).max(1);
+            if let Some(timer) = resize_timer.replace(None) {
+                timer.cancel();
+            }
+            match w.grid.get() {
+                None => w.resize(cols, rows),
+                Some(old) if old != (cols, rows) => {
+                    resize_timer.replace(Some(set_timeout(Duration::from_millis(60), move || {
+                        resize_timer.replace(None);
+                        w.resize(cols, rows);
+                    })));
+                }
+                _ => {}
+            }
+        })
+        .capture_keys(move || {
+            if w.focused.get() {
+                KeyCapture::All
+            } else {
+                KeyCapture::None
+            }
+        })
+        .on_key_down(move |e: &KeyEvent| w.hardware(e, false))
+        .on_key_up(move |e: &KeyEvent| w.hardware(e, true))
+        .on_wheel(move |e: &WheelEvent| pointer.wheel(e))
+        .on_press_down(move |e: &PressEvent| pointer.down(e))
+        .on_press_up(move |e: &PressEvent| {
+            if !cfg!(target_os = "macos") {
+                pointer.end(e.position, e.modifiers);
+            }
+        })
+        .on_mouse_move(move |e: &MouseEvent| pointer.motion(e))
+        .on_mouse_up(move |e: &MouseEvent| {
+            if matches!(e.button, None | Some(MouseButton::Left)) {
+                pointer.end(e.position, e.modifiers);
+            }
+        })
+        .on_context_menu(move |e: &ContextMenuEvent| pointer.menu(e))
+        .on_touch(move |e: &nsh_core::TouchEvent| pointer.touch(e))
+        .child(layer)
+        .child(input::sink(w));
+    #[cfg(target_os = "ios")]
+    let pane = crate::ios::decorate(w, pane);
+    pane
+}

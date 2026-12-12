@@ -1,0 +1,292 @@
+use super::session::{Effect, Session};
+use ghostty_vt::{style::StyleColor, terminal::Mode};
+
+fn session() -> Session {
+    let mut t = Session::new(false, true, true).unwrap();
+    t.resize(38, 6, 8, 18).unwrap();
+    t
+}
+
+fn top(t: &Session) -> (String, u16, bool) {
+    t.screen
+        .read(&t.vt, |f| {
+            (
+                f.lines[0].runs.iter().map(|r| r.text.as_str()).collect(),
+                f.cursor.viewport.unwrap().x,
+                f.cursor.visible,
+            )
+        })
+        .unwrap()
+}
+
+#[test]
+fn synchronized_batches_obey_boundaries_across_every_split() {
+    let status = "\x1b[?2026h\x1b[?25l\x1b[H\x1b[2K完成 🐈\x1b[4;2H\x1b[?25h\x1b[?2026l";
+    let motion = "\x1b[?2026h\x1b[4;8H\x1b[?2026l";
+    let data = format!("{status}{motion}");
+    for split in 0..=data.len() {
+        for sample in [false, true] {
+            let mut t = session();
+            t.feed(b"start\x1b[4;2H");
+            assert_eq!(top(&t), ("start".into(), 1, true));
+            t.feed(&data.as_bytes()[..split]);
+            if sample {
+                let before = if split < status.len() {
+                    "start"
+                } else {
+                    "完成 🐈"
+                };
+                let col = if split == data.len() { 7 } else { 1 };
+                assert_eq!(top(&t), (before.into(), col, true), "split {split}");
+            }
+            t.feed(&data.as_bytes()[split..]);
+            assert_eq!(top(&t), ("完成 🐈".into(), 7, true), "split {split}");
+        }
+    }
+}
+
+#[test]
+fn clean_rows_do_not_freeze_cursor() {
+    let mut t = session();
+    t.feed(b"x");
+    assert_eq!(top(&t), ("x".into(), 1, true));
+    t.feed(b"\x1b[8G\x1b[?25l");
+    assert_eq!(top(&t), ("x".into(), 7, false));
+    t.feed(b"\x1b[?2026hY");
+    assert_eq!(top(&t), ("x".into(), 7, false));
+    t.vt.set_mode(Mode::SYNC_OUTPUT, false).unwrap();
+    assert_eq!(top(&t).1, 8);
+}
+
+#[test]
+fn text_style_cell_positions_and_alt_screen() {
+    let mut t = session();
+    t.feed("a界\x1b[38;2;17;34;51mZ".as_bytes());
+    t.screen
+        .read(&t.vt, |frame| {
+            let spans = &frame.lines[0].runs;
+            assert_eq!(spans[1].width, 2);
+            assert_eq!(spans[2].col, 3);
+            assert_eq!(
+                spans[2].style.fg_color,
+                StyleColor::Rgb(super::session::rgb8(0x112233))
+            );
+        })
+        .unwrap();
+    t.feed(b"\x1b[?1049h\x1b[Halt");
+    assert_eq!(top(&t).0, "alt");
+    t.feed(b"\x1b[?1049l");
+    assert_eq!(top(&t).0, "a界Z");
+}
+
+#[test]
+fn separate_replies_and_clipboard_in_stream_order() {
+    for tui in [false, true] {
+        let mut t = Session::new(tui, true, true).unwrap();
+        assert!(t.feed(b"ab\x1b]52;c;5L").is_empty());
+        let events = t.feed(b"it\x07\x1b[6n");
+        assert!(
+            matches!(&events[..], [Effect::Clipboard(s),Effect::Reply(b)] if s=="中" && b==b"\x1b[1;3R")
+        );
+        let mut denied = Session::new(tui, false, true).unwrap();
+        assert!(denied.feed(b"\x1b]52;c;5Lit\x07\x1b]52;c;?\x07").is_empty());
+    }
+}
+
+#[test]
+fn selection_and_paste_use_ghostty_modes() {
+    let mut t = session();
+    t.feed("中文\r\ntwo\x1b[?2004h".as_bytes());
+    let sel = t.vt.select_all().unwrap();
+    t.vt.set_selection(sel.as_ref()).unwrap();
+    assert_eq!(t.selection_text().unwrap().trim_end(), "中文\ntwo");
+    assert_eq!(
+        t.paste("中文".into()).unwrap(),
+        "\x1b[200~中文\x1b[201~".as_bytes()
+    );
+    assert_eq!(t.search("two").unwrap(), 1);
+    assert_eq!(t.highlights().unwrap().len(), 1);
+}
+
+#[test]
+fn named_keys_control_chords_and_application_mode() {
+    use ghostty_vt::key::Action::Press;
+    use nsh_core::keymap::Modifiers;
+    let mut t = session();
+    let plain = Modifiers::default();
+    assert_eq!(
+        t.encode("Backspace", "Backspace", plain, Press).unwrap(),
+        b"\x7f"
+    );
+    assert_eq!(t.encode("Enter", "Enter", plain, Press).unwrap(), b"\r");
+    assert_eq!(t.encode(" ", "Space", plain, Press).unwrap(), b" ");
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..plain
+    };
+    assert_eq!(t.encode("c", "KeyC", ctrl, Press).unwrap(), b"\x03");
+    assert_eq!(
+        t.encode("ArrowUp", "ArrowUp", plain, Press).unwrap(),
+        b"\x1b[A"
+    );
+    t.feed(b"\x1b[?1h");
+    assert_eq!(
+        t.encode("ArrowUp", "ArrowUp", plain, Press).unwrap(),
+        b"\x1bOA"
+    );
+}
+
+#[test]
+fn composition_is_committed_once() {
+    let mut input = super::input::TextEdit::default();
+    assert_eq!(input.change("a", false), b"a");
+    assert!(input.change("ani", true).is_empty());
+    assert!(input.change("a你", true).is_empty());
+    assert_eq!(input.commit(), "你".as_bytes());
+    assert!(input.change("a你", false).is_empty());
+    assert!(input.change("a你z", true).is_empty());
+    assert!(input.change("a你", true).is_empty());
+    assert!(input.commit().is_empty());
+    assert_eq!(input.change("a你👩‍💻", false), "👩‍💻".as_bytes());
+}
+
+#[test]
+fn mouse_bytes_remain_binary_and_follow_negotiated_format() {
+    use ghostty_vt::mouse::{Action, Button, Position};
+    let mut t = session();
+    t.resize(160, 20, 8, 18).unwrap();
+    let pos = Position { x: 960., y: 18. };
+    let button = Some(Button::Left);
+    t.feed(b"\x1b[?1002h");
+    let report = t
+        .report(pos, Action::Press, button, Default::default())
+        .unwrap();
+    assert!(std::str::from_utf8(&report).is_err());
+    assert_eq!(report, b"\x1b[M \x99\x22");
+    t.feed(b"\x1b[?1006h");
+    assert_eq!(
+        t.report(pos, Action::Release, button, Default::default())
+            .unwrap(),
+        b"\x1b[<0;121;2m"
+    );
+}
+
+#[test]
+fn scrollback_stays_bounded_and_resize_keeps_current_content() {
+    let mut t = session();
+    // The Ghostty limit is page-granular. Exercise multiple full pages
+    // and verify that old lines are reclaimed, not an exact eviction index.
+    assert_eq!(t.vt.scrollback_max_lines().unwrap(), Some(10_000));
+    t.vt.set_scrollback_max_lines(Some(100)).unwrap();
+    t.feed(&b"hello\r\n".repeat(20_000));
+    t.feed(b"end");
+    t.resize(32, 5, 8, 18).unwrap();
+    t.screen
+        .read(&t.vt, |f| {
+            assert!(f.history < 10_000, "retained {}", f.history);
+            assert_eq!(f.lines.len(), 5);
+            assert_eq!(f.lines[4].runs[0].text, "end");
+        })
+        .unwrap();
+}
+
+mod deadlines {
+    use crate::{GhosttyTerminal, GhosttyTerminalApi, ghostty_terminal};
+    use nsh_core::{element::Root, prelude::*, time::Clock};
+    use nsh_engine::EngineConfig;
+    use nsh_testing::Headless;
+    use std::time::{Duration, SystemTime};
+
+    #[component]
+    fn TimedView() -> impl IntoElement {
+        let terminal = component_ref::<GhosttyTerminal>();
+        let label = signal(String::new());
+        let button = move |id: &'static str, data: &'static [u8]| {
+            view().test_id(id).w(px(50.)).h(px(20.)).on_press(move || {
+                let api = terminal.api::<GhosttyTerminalApi>().unwrap();
+                api.write_bytes(data);
+                label.set(api.0.session.with(|s| super::top(s).0));
+            })
+        };
+        view()
+            .child(
+                ghostty_terminal()
+                    .component_ref(&terminal)
+                    .w(px(400.))
+                    .h(px(180.)),
+            )
+            .child(button("hold", b"one\x1b[?2026h\rtwo"))
+            .child(button("renew", b"\x1b[?2026l\x1b[?2026h\rsix"))
+            .child(button("observe", b""))
+            .child(text(move || format!("shown {}", label.get())))
+    }
+
+    #[test]
+    fn unfinished_batch_times_out_from_the_latest_start() {
+        let mut config = EngineConfig::new(Root::of::<TimedView>());
+        config.clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        config.viewport = size(px(680.), px(420.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:hold").unwrap();
+        app.press("id:hold").unwrap();
+        app.run_for(Duration::from_millis(600)).unwrap();
+        assert!(app.shows("shown one"));
+        app.press("id:renew").unwrap();
+        app.run_for(Duration::from_millis(550)).unwrap();
+        app.press("id:observe").unwrap();
+        assert!(app.shows("shown two"));
+        app.run_for(Duration::from_millis(550)).unwrap();
+        app.press("id:observe").unwrap();
+        assert!(app.shows("shown six"));
+    }
+}
+
+#[test]
+fn rolling_history_keeps_the_tui_at_the_live_edge() {
+    use super::{GhosttyTerminal, GhosttyTerminalApi, ghostty_terminal};
+    use nsh_core::{element::Root, prelude::*, time::Clock};
+    use nsh_engine::EngineConfig;
+    use nsh_testing::Headless;
+    use std::time::{Duration, SystemTime};
+
+    #[component]
+    fn Rolling() -> impl IntoElement {
+        let terminal = component_ref::<GhosttyTerminal>();
+        let count = signal(0);
+        view()
+            .child(
+                ghostty_terminal()
+                    .tui(true)
+                    .component_ref(&terminal)
+                    .w(px(400.))
+                    .h(px(180.)),
+            )
+            .child(
+                view()
+                    .test_id("push")
+                    .w(px(40.))
+                    .h(px(20.))
+                    .on_press(move || {
+                        count.update(|n| *n += 1);
+                        let api = terminal.api::<GhosttyTerminalApi>().unwrap();
+                        api.write_bytes(&b"history\r\n".repeat(4200));
+                        api.write_bytes(
+                            format!("current-{}\r\n", count.get_untracked()).as_bytes(),
+                        );
+                        let all = api.0.cell_api().unwrap().text();
+                        // NSH requests 1,000 history lines in addition to the grid.
+                        assert_eq!(all.lines().count(), 1010);
+                    }),
+            )
+    }
+    let mut config = EngineConfig::new(Root::of::<Rolling>());
+    config.clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    config.viewport = size(px(680.), px(420.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:push").unwrap();
+    for n in 1..=4 {
+        app.press("id:push").unwrap();
+        app.run_for(Duration::from_millis(100)).unwrap();
+        assert!(app.shows(&format!("current-{n}")), "batch {n}");
+    }
+}
