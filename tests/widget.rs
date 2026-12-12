@@ -70,14 +70,35 @@ fn Fixture(props: FixtureProps) -> impl IntoElement {
         .child(text(move || format!("events{}", events.get())))
 }
 
+fn mount(tui: bool) -> Headless {
+    let mut config = EngineConfig::new(Root::new::<Fixture>(move || FixtureProps { tui }));
+    config.viewport = size(px(1200.), px(700.));
+    config.clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:grid 80x24").unwrap();
+    app
+}
+
+#[test]
+fn composition_after_ascii_only_sends_confirmed_text() {
+    let mut app = mount(false);
+    let field = "label:Terminal input";
+    app.type_text(field, "ab").unwrap();
+    app.run_for(Duration::from_millis(100)).unwrap();
+    // AppKit input methods can add a space if the field still ends in ASCII.
+    #[cfg(target_os = "macos")]
+    assert_eq!(app.screen().input_text(field).unwrap(), Some(""));
+    app.compose(field, "nih").unwrap();
+    app.compose(field, "ni").unwrap();
+    assert!(app.shows("events I[97] I[98]"));
+    app.type_text(field, "你").unwrap();
+    assert!(app.shows("events I[97] I[98] I[228, 189, 160]"));
+}
+
 #[test]
 fn both_paths_report_geometry_and_keep_program_replies_separate() {
     for tui in [false, true] {
-        let mut config = EngineConfig::new(Root::new::<Fixture>(move || FixtureProps { tui }));
-        config.viewport = size(px(1200.), px(700.));
-        config.clock = Clock::manual(SystemTime::UNIX_EPOCH);
-        let mut app = Headless::start(config).unwrap();
-        app.wait_for("text:grid 80x24").unwrap();
+        let mut app = mount(tui);
         app.press("id:send").unwrap();
         app.run_for(Duration::from_millis(180)).unwrap();
         assert!(

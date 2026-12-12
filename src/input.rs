@@ -344,8 +344,12 @@ pub fn sink(widget: Widget) -> impl IntoElement {
     let value = signal(String::new());
     let pending = stored(false);
     let committed = move |bytes| {
-        value.set(edit.with(|e| e.sent.clone()));
-        if edit.with(|e| e.needs_reset()) && !pending.replace(true) {
+        let (text, clear) = edit.with(|e| {
+            let clear = e.needs_reset() || (cfg!(target_os = "macos") && !e.sent.is_empty());
+            (e.sent.clone(), clear)
+        });
+        value.set(text);
+        if clear && !pending.replace(true) {
             // Give NSH a frame to acknowledge native text before clearing it.
             // A newer edit will retry if the platform ignores a stale reset.
             set_timeout(std::time::Duration::from_millis(32), move || {
@@ -398,6 +402,19 @@ pub fn sink(widget: Widget) -> impl IntoElement {
             }
         })
         .on_paste(move |e: &PasteEvent| widget.paste(e.text.clone()));
+    // AppKit input methods use the field's previous text to decide whether
+    // to insert spaces. Discard committed context, but only reset the diff
+    // after the editor actually moved its caret back to the empty start.
+    #[cfg(target_os = "macos")]
+    let field = field.on_selection_change(move |caret: &nsh_core::element::Selection| {
+        if caret.start == 0
+            && caret.end == 0
+            && value.with_untracked(String::is_empty)
+            && widget.composition.get_untracked().is_none()
+        {
+            edit.with(|e| e.sent.clear());
+        }
+    });
     #[cfg(target_os = "ios")]
     let field = field
         .on_key_press(move |key: &str| {
