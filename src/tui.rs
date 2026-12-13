@@ -1,6 +1,6 @@
 //! NSH controls scrollback navigation, selection, text input and cell drawing.
 //! Only requests for rows above the live viewport need Ghostty grid access.
-use crate::{FONT_SIZE, LINE_HEIGHT, Widget, screen::Frame};
+use crate::{FONT_SIZE, LINE_HEIGHT, Widget, pointer::Pointer, screen::Frame};
 use ghostty_vt::{
     Error, Terminal,
     error::Result,
@@ -88,6 +88,11 @@ fn history(vt: &Terminal, y: u32) -> Result<TerminalLine> {
 
 fn line_at(term: &Terminal, frame: &Frame, index: usize) -> Result<TerminalLine> {
     if index < frame.history {
+        // During a synchronized redraw the visible frame is frozen, but
+        // the live grid can already have discarded its scrollback (ED 3).
+        if index >= term.scrollback_rows()? {
+            return Ok(TerminalLine::default());
+        }
         return history(term, index as u32);
     }
     let mut line = TerminalLine::default();
@@ -205,9 +210,11 @@ pub fn view(widget: Widget, cells: ComponentRef<nsh_base::Terminal>) -> impl Int
         .child(when(
             move || widget.tracking.get(),
             move || {
+                let pointer = Pointer::new(widget);
                 nsh_core::element::view()
                     .absolute()
                     .inset_0()
+                    .on_wheel(move |event: &WheelEvent| pointer.wheel(event))
                     .claim_touches(TouchClaim::on_start())
                     .on_responder_grant(move |event: &ResponderEvent| {
                         if let Some(api) = widget.cell_api() {
@@ -226,6 +233,29 @@ pub fn view(widget: Widget, cells: ComponentRef<nsh_base::Terminal>) -> impl Int
 mod tests {
     use super::*;
     use crate::Session;
+
+    #[test]
+    fn clearing_history_during_a_split_redraw_keeps_the_held_screen_readable() {
+        let mut s = Session::new(true, false, true).unwrap();
+        s.resize(20, 2, 8, 18).unwrap();
+        s.feed(b"1\r\n2\r\n3\r\nheld\r\nlast\x1b[?2026h\x1b[2J\x1b[H\x1b[3Jnew");
+        s.screen
+            .read(&s.vt, |f| {
+                assert_eq!(f.history, 3);
+                assert_eq!(s.vt.scrollback_rows().unwrap(), 0);
+                assert_eq!(line_at(&s.vt, f, 2).unwrap().text(), "");
+                assert_eq!(line_at(&s.vt, f, 3).unwrap().text(), "held");
+            })
+            .unwrap();
+        s.feed(b"\r\nframe\x1b[?2026l");
+        s.screen
+            .read(&s.vt, |f| {
+                assert_eq!(f.history, 0);
+                assert_eq!(line_at(&s.vt, f, 0).unwrap().text(), "new");
+                assert_eq!(line_at(&s.vt, f, 1).unwrap().text(), "frame");
+            })
+            .unwrap();
+    }
 
     #[test]
     fn history_and_visible_rows_share_cell_coordinates() {

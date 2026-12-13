@@ -21,7 +21,10 @@ the grid stays the same width when scrollback appears.
 - NSH provides native input, composition, Canvas drawing and the TUI's
   cell-based terminal widget. The TUI uses the same Ghostty session via
   `TerminalEmulator`. It supports application cursor keys and bracketed
-  paste. It does not display Kitty graphics or implement the full Kitty
+  paste. When the program requests mouse reports, the TUI forwards wheel
+  events through Ghostty. This requires a TUI backend that dispatches
+  `on_wheel`. Otherwise NSH handles normal scrollback.
+  The TUI does not display Kitty graphics or implement the full Kitty
   keyboard protocol.
 - `Input` carries user bytes. `Reply` carries automatic terminal responses.
   Keep them separate when forwarding them to Core. `Resize` reports the

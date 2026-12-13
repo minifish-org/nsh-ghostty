@@ -1,5 +1,5 @@
 //! Mount real NSH components. No PTY or host outside the test is needed.
-use nsh_core::{element::Root, prelude::*, time::Clock};
+use nsh_core::{prelude::*, time::Clock};
 use nsh_engine::EngineConfig;
 use nsh_ghostty::{
     GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent, TUI_SCROLLBAR_COLS, cell_width,
@@ -32,6 +32,7 @@ fn Fixture(props: FixtureProps) -> impl IntoElement {
     view()
         .child(
             ghostty_terminal()
+                .test_id("pane")
                 .tui(props.tui)
                 .component_ref(&terminal)
                 .w(move || px(cw * (extra + if wide.get() { 91.3 } else { 80.3 })))
@@ -66,17 +67,42 @@ fn Fixture(props: FixtureProps) -> impl IntoElement {
                     wide.set(true);
                 }),
         )
+        .child(
+            view()
+                .test_id("track")
+                .w(px(90.))
+                .h(px(20.))
+                .on_press(move || {
+                    let api = terminal.api::<GhosttyTerminalApi>().unwrap();
+                    api.write_bytes(b"\x1b[?1049h\x1b[?1002h\x1b[?1006h");
+                }),
+        )
         .child(text(move || format!("grid{}", grid.get())))
         .child(text(move || format!("events{}", events.get())))
 }
 
 fn mount(tui: bool) -> Headless {
-    let mut config = EngineConfig::new(Root::new::<Fixture>(move || FixtureProps { tui }));
+    let mut config = EngineConfig::new(nsh_testing::windowed_root_with::<Fixture>(move || {
+        FixtureProps { tui }
+    }));
+    config.environment.os = nsh_core::platform::Os::MacOs;
     config.viewport = size(px(1200.), px(700.));
     config.clock = Clock::manual(SystemTime::UNIX_EPOCH);
     let mut app = Headless::start(config).unwrap();
     app.wait_for("text:grid 80x24").unwrap();
     app
+}
+
+#[test]
+fn tui_wheels_reach_the_program_only_when_it_requests_mouse_reports() {
+    let mut app = mount(true);
+    let step = point(px(0.), px(nsh_ghostty::LINE_HEIGHT));
+    app.wheel("id:pane", step).unwrap();
+    assert!(app.shows("events"));
+    app.press("id:track").unwrap();
+    app.wheel("id:pane", step).unwrap();
+    let report = format!("events I{:?}", b"\x1b[<65;37;13M");
+    assert!(app.shows(&report), "{:?}", app.screen().texts());
 }
 
 #[test]
