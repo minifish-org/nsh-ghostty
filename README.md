@@ -40,6 +40,10 @@ the grid stays the same width when scrollback appears.
 - In `read_only` mode, input, replies and clipboard writes stay disabled.
   Layout events still describe the local grid. The host must follow the
   observed stream's dimensions and withhold resize requests.
+- Native views can set `minimum_contrast` for text with one default and
+  one explicit color. The default of 1 preserves the program's colors.
+  The adjustment affects drawing only. Explicit foreground/background
+  pairs, block graphics and the TUI stay unchanged.
 - Canvas supports live `font_size` changes, Shift-click selection extension
   and drag autoscroll. Command-click emits `OpenLink` for HTTP(S) URLs
   resolved from OSC 8 or visible text. The host decides whether to open them.

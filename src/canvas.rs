@@ -23,7 +23,40 @@ fn resolve(value: StyleColor, default: RgbColor, colors: &Colors) -> Hsla {
     })
 }
 
+// A remote program can retain RGB colors from another viewer's theme.
+// Only adapt text that relies on the theme for one of its two colors.
+fn text_ink(run: &crate::screen::Run, colors: &Colors, minimum: f32) -> Hsla {
+    let s = run.style;
+    let fg = || resolve(s.fg_color, colors.foreground, colors);
+    let bg = || resolve(s.bg_color, colors.background, colors);
+    let ink = if s.inverse { bg() } else { fg() };
+    if minimum <= 1.
+        || (s.fg_color == StyleColor::None) == (s.bg_color == StyleColor::None)
+        || run.text.trim().is_empty()
+    {
+        return ink;
+    }
+    let paper = if s.inverse { fg() } else { bg() };
+    if ink.contrast_ratio(paper) >= minimum
+        || run.text.chars().next().is_some_and(|c| {
+            matches!(c as u32,
+            0x2500..=0x259f | 0x2800..=0x28ff | 0xe000..=0xf8ff |
+            0x1cc00..=0x1cebf | 0x1fb00..=0x1fbff)
+        })
+    {
+        return ink;
+    }
+    let fallback = paper.readable_text();
+    let tinted = ink.mix_oklab(fallback, 0.45);
+    if tinted.contrast_ratio(paper) >= minimum {
+        tinted
+    } else {
+        fallback
+    }
+}
+
 struct Overlay {
+    minimum_contrast: f32,
     bounds: Bounds<Points>,
     focused: bool,
     blink: bool,
@@ -106,11 +139,7 @@ fn draw(frame: &Frame, cell: CellMetrics, overlay: Overlay) -> Painter {
                 font = Some(idx);
                 p = p.font(&fonts[idx]);
             }
-            let mut ink = if s.inverse {
-                resolve(s.bg_color, colors.background, colors)
-            } else {
-                resolve(s.fg_color, colors.foreground, colors)
-            };
+            let mut ink = text_ink(run, colors, overlay.minimum_contrast);
             if s.faint {
                 ink = ink.opacity(0.6);
             }
@@ -203,6 +232,7 @@ pub fn view(w: Widget) -> impl IntoElement {
         let blink = blink.get();
         w.run(|s| {
             let overlay = Overlay {
+                minimum_contrast: w.minimum_contrast.get(),
                 bounds,
                 focused,
                 marked,
@@ -284,4 +314,42 @@ pub fn view(w: Widget) -> impl IntoElement {
     #[cfg(target_os = "ios")]
     let pane = crate::ios::decorate(w, pane);
     pane
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Session;
+
+    #[test]
+    fn contrast_protection_is_local_to_unpaired_text_colors() {
+        let mut t = Session::new(false, true, true).unwrap();
+        t.resize(60, 4, 8, 18).unwrap();
+        t.appearance(false).unwrap();
+        t.feed(
+            concat!(
+                "\x1b[38;2;246;226;183mstatus█",
+                "\x1b[48;2;250;250;250mpair",
+                "\x1b[0;48;2;65;69;76mdraft",
+                "\x1b[0;7;38;2;246;226;183minverse",
+                "\x1b[0;38;2;10;55;100mnormal"
+            )
+            .as_bytes(),
+        );
+        t.screen
+            .read(&t.vt, |f| {
+                let colors = &f.colors;
+                let runs = &f.lines[0].runs;
+                let ink = |index, min| text_ink(&runs[index], colors, min);
+                let bg = color(colors.background);
+                assert_eq!(ink(0, 1.), rgb(0xf6e2b7).to_hsla());
+                assert!(ink(0, 3.).contrast_ratio(bg) >= 3.);
+                for index in [1, 2, 5] {
+                    assert_eq!(ink(index, 3.), ink(index, 1.));
+                }
+                assert!(ink(3, 3.).contrast_ratio(rgb(0x41454c).into()) >= 3.);
+                assert!(ink(4, 3.).contrast_ratio(rgb(0xf6e2b7).into()) >= 3.);
+            })
+            .unwrap();
+    }
 }

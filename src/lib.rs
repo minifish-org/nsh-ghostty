@@ -85,6 +85,9 @@ pub struct GhosttyTerminalProps {
     pub tui: Prop<bool>,
     #[prop(default = FONT_SIZE)]
     pub font_size: Prop<f32>,
+    /// Contrast floor for native text with one theme-dependent color.
+    #[prop(default = 1.0)]
+    pub minimum_contrast: Prop<f32>,
     #[prop(default = false)]
     pub option_as_alt: Prop<bool>,
     #[prop(default = false)]
@@ -131,6 +134,7 @@ struct Widget {
     grid: Stored<Option<(u16, u16)>>,
     focused: Signal<bool>,
     external_reports: bool,
+    minimum_contrast: Prop<f32>,
     read_only: Prop<bool>,
     option_as_alt: Prop<bool>,
     composition: Signal<Option<String>>,
@@ -355,6 +359,7 @@ pub fn GhosttyTerminal(
         grid: stored(None),
         focused: signal(false),
         external_reports: props.external_reports.get_untracked(),
+        minimum_contrast: props.minimum_contrast,
         read_only: props.read_only,
         option_as_alt: props.option_as_alt,
         composition: signal(None),
