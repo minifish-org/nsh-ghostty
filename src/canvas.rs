@@ -8,8 +8,7 @@ use nsh_core::{canvas::CanvasTextBaseline, prelude::*};
 use std::time::Duration;
 
 use crate::{
-    FAMILY, FONT_SIZE, LINE_HEIGHT as H, Widget, input, pointer::Pointer, screen::Frame,
-    session::Highlight,
+    CellMetrics, FAMILY, Widget, input, pointer::Pointer, screen::Frame, session::Highlight,
 };
 
 fn color(c: RgbColor) -> Hsla {
@@ -33,7 +32,12 @@ struct Overlay {
     scroll: Scrollbar,
 }
 
-fn draw(frame: &Frame, w: f32, overlay: Overlay) -> Painter {
+fn draw(frame: &Frame, cell: CellMetrics, overlay: Overlay) -> Painter {
+    let CellMetrics {
+        width: w,
+        height: h,
+        font_size,
+    } = cell;
     let colors = &frame.colors;
     let bg = color(colors.background);
     let fg = color(colors.foreground);
@@ -43,9 +47,9 @@ fn draw(frame: &Frame, w: f32, overlay: Overlay) -> Painter {
         .text_baseline(CanvasTextBaseline::Middle)
         .fill_color(bg)
         .fill_rect(0., 0., width, height);
-    p = frame.images.paint(p, ImageLayer::BelowBackground, w, H);
+    p = frame.images.paint(p, ImageLayer::BelowBackground, w, h);
     for (row, line) in frame.lines.iter().enumerate() {
-        let y = row as f32 * H;
+        let y = row as f32 * h;
         for run in &line.runs {
             let s = run.style;
             if s.inverse || s.bg_color != StyleColor::None {
@@ -56,7 +60,7 @@ fn draw(frame: &Frame, w: f32, overlay: Overlay) -> Painter {
                 };
                 p = p
                     .fill_color(fill)
-                    .fill_rect(run.col as f32 * w, y, run.width as f32 * w, H);
+                    .fill_rect(run.col as f32 * w, y, run.width as f32 * w, h);
             }
         }
         if let Some((a, b)) = line.selection {
@@ -64,7 +68,7 @@ fn draw(frame: &Frame, w: f32, overlay: Overlay) -> Painter {
                 a as f32 * w,
                 y,
                 (b - a + 1) as f32 * w,
-                H,
+                h,
             );
         }
     }
@@ -82,16 +86,16 @@ fn draw(frame: &Frame, w: f32, overlay: Overlay) -> Painter {
             } else {
                 width
             };
-            p = p.fill_rect(left, row as f32 * H, right - left, H);
+            p = p.fill_rect(left, row as f32 * h, right - left, h);
         }
     }
-    p = frame.images.paint(p, ImageLayer::BelowText, w, H);
+    p = frame.images.paint(p, ImageLayer::BelowText, w, h);
     let fonts = ["", "bold ", "italic ", "italic bold "]
-        .map(|prefix| format!("{prefix}{FONT_SIZE}px {FAMILY}"));
+        .map(|prefix| format!("{prefix}{font_size}px {FAMILY}"));
     let mut font = None;
     let mut fill = None;
     for (row, line) in frame.lines.iter().enumerate() {
-        let y = row as f32 * H;
+        let y = row as f32 * h;
         for run in &line.runs {
             let s = run.style;
             if s.invisible {
@@ -116,33 +120,33 @@ fn draw(frame: &Frame, w: f32, overlay: Overlay) -> Painter {
             }
             let x = run.col as f32 * w;
             let span = run.width as f32 * w;
-            p = p.fill_text_max_width(&run.text, x, y + H * 0.5, px(span));
+            p = p.fill_text_max_width(&run.text, x, y + h * 0.5, px(span));
             if s.underline != Underline::None {
-                p = p.fill_rect(x, y + H - 2., span, 1.);
+                p = p.fill_rect(x, y + h - 2., span, 1.);
             }
             if s.strikethrough {
-                p = p.fill_rect(x, y + H * 0.5, span, 1.);
+                p = p.fill_rect(x, y + h * 0.5, span, 1.);
             }
             if s.overline {
                 p = p.fill_rect(x, y, span, 1.);
             }
         }
     }
-    p = frame.images.paint(p, ImageLayer::AboveText, w, H);
+    p = frame.images.paint(p, ImageLayer::AboveText, w, h);
     let cursor = frame.cursor;
     if let Some(pos) = cursor.viewport {
         let x = pos.x as f32 * w;
-        let y = pos.y as f32 * H;
+        let y = pos.y as f32 * h;
         if let Some(marked) = overlay.marked.filter(|s| !s.is_empty()) {
             let length = measure_text(&fonts[0], &marked).0.max(w);
             let left = x.min((width - length).max(0.));
             p = p
                 .fill_color(bg)
-                .fill_rect(left, y, length, H)
+                .fill_rect(left, y, length, h)
                 .font(&fonts[0])
                 .fill_color(fg)
-                .fill_text(&marked, left, y + H * 0.5)
-                .fill_rect(left, y + H - 1., length, 1.);
+                .fill_text(&marked, left, y + h * 0.5)
+                .fill_rect(left, y + h - 1., length, 1.);
         } else if cursor.visible && (!cursor.blinking || overlay.blink || !overlay.focused) {
             let ink = colors.cursor.map(color).unwrap_or(fg);
             let shape = if overlay.focused {
@@ -151,15 +155,15 @@ fn draw(frame: &Frame, w: f32, overlay: Overlay) -> Painter {
                 CursorVisualStyle::BlockHollow
             };
             p = match shape {
-                CursorVisualStyle::Bar => p.fill_color(ink).fill_rect(x, y, 2., H),
-                CursorVisualStyle::Underline => p.fill_color(ink).fill_rect(x, y + H - 2., w, 2.),
+                CursorVisualStyle::Bar => p.fill_color(ink).fill_rect(x, y, 2., h),
+                CursorVisualStyle::Underline => p.fill_color(ink).fill_rect(x, y + h - 2., w, 2.),
                 CursorVisualStyle::BlockHollow => {
                     p.stroke_color(ink).line_width(1.).stroke_rect(bounds(
                         point(px(x + 0.5), px(y + 0.5)),
-                        size(px(w - 1.), px(H - 1.)),
+                        size(px(w - 1.), px(h - 1.)),
                     ))
                 }
-                _ => p.fill_color(ink.opacity(0.55)).fill_rect(x, y, w, H),
+                _ => p.fill_color(ink.opacity(0.55)).fill_rect(x, y, w, h),
             };
         }
     }
@@ -206,13 +210,39 @@ pub fn view(w: Widget) -> impl IntoElement {
                 matches: s.highlights()?,
                 scroll: s.vt.scrollbar()?,
             };
-            s.screen.read(&s.vt, |f| draw(f, w.width, overlay))
+            s.screen.read(&s.vt, |f| draw(f, w.metrics.get(), overlay))
         })
         .unwrap_or_default()
     })
     .absolute()
     .inset_0()
     .pointer_events(PointerEvents::None);
+    // A zoom or a display change can alter cell metrics even when the
+    // layout engine assigns the same outer bounds.
+    effect(move || {
+        let b = extent.get();
+        let cell = w.metrics.get();
+        let pixels = w.pixels_per_cell();
+        if b.size.width.0 <= 0. || b.size.height.0 <= 0. {
+            return;
+        }
+        let cols = ((b.size.width.0 / cell.width) as u16).max(1);
+        let rows = ((b.size.height.0 / cell.height) as u16).max(1);
+        if let Some(timer) = resize_timer.replace(None) {
+            timer.cancel();
+        }
+        match w.grid.get() {
+            None => w.resize(cols, rows),
+            Some(old) if old != (cols, rows) => {
+                resize_timer.replace(Some(set_timeout(Duration::from_millis(60), move || {
+                    resize_timer.replace(None);
+                    w.resize(cols, rows);
+                })));
+            }
+            _ if w.pixel_cell.get() != pixels => w.resize(cols, rows),
+            _ => {}
+        }
+    });
     let pane = nsh_core::element::view()
         .relative()
         .w_full()
@@ -224,21 +254,6 @@ pub fn view(w: Widget) -> impl IntoElement {
                 return;
             }
             extent.set(*b);
-            let cols = ((b.size.width.0 / w.width) as u16).max(1);
-            let rows = ((b.size.height.0 / H) as u16).max(1);
-            if let Some(timer) = resize_timer.replace(None) {
-                timer.cancel();
-            }
-            match w.grid.get() {
-                None => w.resize(cols, rows),
-                Some(old) if old != (cols, rows) => {
-                    resize_timer.replace(Some(set_timeout(Duration::from_millis(60), move || {
-                        resize_timer.replace(None);
-                        w.resize(cols, rows);
-                    })));
-                }
-                _ => {}
-            }
         })
         .capture_keys(move || {
             if w.focused.get() {
@@ -265,7 +280,7 @@ pub fn view(w: Widget) -> impl IntoElement {
         .on_context_menu(move |e: &ContextMenuEvent| pointer.menu(e))
         .on_touch(move |e: &nsh_core::TouchEvent| pointer.touch(e))
         .child(layer)
-        .child(input::sink(w));
+        .child(when(move || !w.read_only.get(), move || input::sink(w)));
     #[cfg(target_os = "ios")]
     let pane = crate::ios::decorate(w, pane);
     pane

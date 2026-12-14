@@ -67,10 +67,11 @@ impl Session {
     }
 
     pub fn appearance(&mut self, dark: bool) -> Result<Option<Vec<u8>>> {
-        let (scheme, fg, bg) = if dark {
-            (ColorScheme::Dark, 0xebf0f8, 0x161922)
+        let (fg, bg) = crate::default_colors(dark);
+        let scheme = if dark {
+            ColorScheme::Dark
         } else {
-            (ColorScheme::Light, 0x1b2331, 0xf8f9fb)
+            ColorScheme::Light
         };
         let mut palette = Palette::default();
         let ansi = if dark {
@@ -80,8 +81,8 @@ impl Session {
             ]
         } else {
             [
-                0x181c26, 0xb52937, 0x1a7438, 0x8b5d00, 0x205ac5, 0x8536aa, 0x006e81, 0xd6dce5,
-                0x576881, 0xd82838, 0x138044, 0xaa6900, 0x1866df, 0x9d48c9, 0x008094, 0xffffff,
+                0x181c26, 0xb52937, 0x1a7438, 0x8b5d00, 0x205ac5, 0x8536aa, 0x006e81, 0x5f6068,
+                0x576881, 0xd82838, 0x138044, 0xaa6900, 0x1866df, 0x9d48c9, 0x008094, 0x111214,
             ]
         };
         palette.0[..16].copy_from_slice(&ansi.map(rgb8));

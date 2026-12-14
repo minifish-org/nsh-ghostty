@@ -1,5 +1,5 @@
 //! Mount real NSH components. No PTY or host outside the test is needed.
-use nsh_core::{prelude::*, time::Clock};
+use nsh_core::{EventKind, EventPayload, keymap::Modifiers, prelude::*, time::Clock};
 use nsh_engine::EngineConfig;
 use nsh_ghostty::{
     GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent, TUI_SCROLLBAR_COLS, cell_width,
@@ -11,6 +11,8 @@ use std::time::{Duration, SystemTime};
 #[derive(Clone, Copy, PartialEq, Props)]
 struct FixtureProps {
     tui: bool,
+    read_only: bool,
+    option: bool,
 }
 
 #[component]
@@ -34,6 +36,9 @@ fn Fixture(props: FixtureProps) -> impl IntoElement {
             ghostty_terminal()
                 .test_id("pane")
                 .tui(props.tui)
+                .read_only(props.read_only)
+                .option_as_alt(props.option)
+                .external_reports(true)
                 .component_ref(&terminal)
                 .w(move || px(cw * (extra + if wide.get() { 91.3 } else { 80.3 })))
                 .h(px(435.))
@@ -47,6 +52,7 @@ fn Fixture(props: FixtureProps) -> impl IntoElement {
                 .on_clipboard_write(move |clip: &SharedString| {
                     events.update(|v| v.push_str(&format!(" C{clip}")))
                 })
+                .on_open_link(move |uri: &SharedString| events.set(format!(" {uri}")))
                 .on_failure(move |message: &SharedString| panic!("component failure {message}"))
                 .on_resize(move |e: &GhosttyTerminalEvent| {
                     if let GhosttyTerminalEvent::Resize(cols, rows) = e {
@@ -77,13 +83,45 @@ fn Fixture(props: FixtureProps) -> impl IntoElement {
                     api.write_bytes(b"\x1b[?1049h\x1b[?1002h\x1b[?1006h");
                 }),
         )
+        .child(
+            view()
+                .test_id("lines")
+                .w(px(90.))
+                .h(px(20.))
+                .on_press(move || {
+                    let api = terminal.api::<GhosttyTerminalApi>().unwrap();
+                    for n in 0..60 {
+                        api.write_bytes(format!("line{n:02}\r\n").as_bytes());
+                    }
+                    api.write_bytes(b"https://example.org");
+                }),
+        )
+        .child(
+            view()
+                .test_id("copy")
+                .w(px(90.))
+                .h(px(20.))
+                .on_press(move || {
+                    let api = terminal.api::<GhosttyTerminalApi>().unwrap();
+                    let text = api.selection_text();
+                    events.set(format!(" {}", text.replace('\n', "|")));
+                }),
+        )
         .child(text(move || format!("grid{}", grid.get())))
         .child(text(move || format!("events{}", events.get())))
 }
 
 fn mount(tui: bool) -> Headless {
+    mount_with(tui, false, false)
+}
+
+fn mount_with(tui: bool, read_only: bool, option: bool) -> Headless {
     let mut config = EngineConfig::new(nsh_testing::windowed_root_with::<Fixture>(move || {
-        FixtureProps { tui }
+        FixtureProps {
+            tui,
+            read_only,
+            option,
+        }
     }));
     config.environment.os = nsh_core::platform::Os::MacOs;
     config.viewport = size(px(1200.), px(700.));
@@ -137,5 +175,134 @@ fn both_paths_report_geometry_and_keep_program_replies_separate() {
             "tui={tui}: {:?}",
             app.screen().texts()
         );
+    }
+}
+
+fn pointer(app: &mut Headless, kind: EventKind, x: f32, y: f32, modifiers: Modifiers) {
+    let pane = app.screen().id("label:Terminal").unwrap();
+    let position = point(px(x), px(y));
+    let payload = if kind == EventKind::PressDown {
+        EventPayload::Press(PressEvent {
+            position,
+            page_position: position,
+            modifiers,
+            clicks: 1,
+        })
+    } else {
+        let mut e = MouseEvent::default();
+        e.position = position;
+        e.page_position = position;
+        e.modifiers = modifiers;
+        EventPayload::Mouse(e)
+    };
+    app.engine().control().dispatch_event(pane, kind, payload);
+    app.run_for(Duration::from_millis(10)).unwrap();
+}
+
+#[test]
+fn shift_extends_selection_and_command_click_follows_web_link() {
+    let mut app = mount(false);
+    app.press("id:lines").unwrap();
+    let plain = Modifiers::default();
+    let shift = Modifiers {
+        shift: true,
+        ..plain
+    };
+    let cmd = Modifiers { cmd: true, ..plain };
+    for (x, y, mods) in [(1., 8., plain), (50., 27., shift)] {
+        pointer(&mut app, EventKind::PressDown, x, y, mods);
+        pointer(&mut app, EventKind::MouseUp, x, y, mods);
+    }
+    app.press("id:copy").unwrap();
+    assert!(
+        app.shows("events line37|line38"),
+        "{:?}",
+        app.screen().texts()
+    );
+    pointer(&mut app, EventKind::PressDown, 14., 422., cmd);
+    pointer(&mut app, EventKind::MouseUp, 14., 422., cmd);
+    assert!(
+        app.shows("events https://example.org"),
+        "{:?}",
+        app.screen().texts()
+    );
+}
+
+#[test]
+fn holding_a_drag_above_the_grid_scrolls_until_release() {
+    let mut app = mount(false);
+    app.press("id:lines").unwrap();
+    let plain = Modifiers::default();
+    pointer(&mut app, EventKind::PressDown, 48., 28., plain);
+    pointer(&mut app, EventKind::MouseMove, 1., -27., plain);
+    for _ in 0..5 {
+        app.run_for(Duration::from_millis(50)).unwrap();
+    }
+    pointer(&mut app, EventKind::MouseUp, 1., -27., plain);
+    app.press("id:copy").unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.contains("line34|line35|line36|line37")),
+        "{:?}",
+        app.screen().texts()
+    );
+    let previous = format!("{:?}", app.screen().texts());
+    app.run_for(Duration::from_millis(100)).unwrap();
+    app.press("id:copy").unwrap();
+    assert_eq!(previous, format!("{:?}", app.screen().texts()));
+}
+
+#[test]
+fn read_only_sessions_allow_selection_without_emitting_input_replies_or_clipboard() {
+    for tui in [false, true] {
+        let mut app = mount_with(tui, true, false);
+        app.press("id:send").unwrap();
+        app.press("id:track").unwrap();
+        app.wheel("id:pane", point(px(0.), px(30.))).unwrap();
+        app.run_for(Duration::from_millis(100)).unwrap();
+        assert!(app.shows("events"), "{:?}", app.screen().texts());
+        if !tui {
+            assert!(app.screen().id("label:Terminal input").is_err());
+            app.press("id:lines").unwrap();
+            pointer(&mut app, EventKind::PressDown, 1., 8., Modifiers::default());
+            pointer(
+                &mut app,
+                EventKind::MouseMove,
+                60.,
+                8.,
+                Modifiers::default(),
+            );
+            pointer(&mut app, EventKind::MouseUp, 60., 8., Modifiers::default());
+            app.press("id:copy").unwrap();
+            assert!(app.shows("events line37"), "{:?}", app.screen().texts());
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn option_as_alt_applies_to_characters_and_arrows_only_when_enabled() {
+    for enabled in [false, true] {
+        let mut app = mount_with(false, false, enabled);
+        pointer(
+            &mut app,
+            EventKind::PressDown,
+            20.,
+            15.,
+            Modifiers::default(),
+        );
+        pointer(&mut app, EventKind::MouseUp, 20., 15., Modifiers::default());
+        if enabled {
+            app.press_key("alt+b").unwrap();
+        }
+        app.press_key("alt+left").unwrap();
+        let expected = if enabled {
+            "events I[27, 98] I[27, 98]"
+        } else {
+            "events I[27, 91, 49, 59, 51, 68]"
+        };
+        assert!(app.shows(expected), "{:?}", app.screen().texts());
     }
 }

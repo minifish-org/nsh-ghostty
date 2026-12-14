@@ -1,6 +1,6 @@
 //! A tap, scroll and selection are mutually exclusive. Never press a
 //! remote mouse button until UIKit has confirmed a tap.
-use crate::{LINE_HEIGHT as H, Widget};
+use crate::Widget;
 use ghostty_vt::{
     mouse::{Action, Button},
     selection::{SelectWordOptions, Selection},
@@ -79,8 +79,8 @@ impl Widget {
 
     fn center(self, (row, col): Cell) -> Pos {
         point(
-            px((col as f32 + 0.5) * self.width),
-            px((row as f32 + 0.5) * H),
+            px((col as f32 + 0.5) * self.metrics.get().width),
+            px((row as f32 + 0.5) * self.metrics.get().height),
         )
     }
 
@@ -133,6 +133,9 @@ impl Widget {
             self.dismiss_selection();
             return;
         }
+        if self.read_only.get_untracked() {
+            return;
+        }
         self.sink.focus();
         if self.run(|s| s.vt.is_mouse_tracking()) == Some(true) {
             for action in [Action::Press, Action::Release] {
@@ -177,11 +180,11 @@ impl Widget {
                 }
             }
             Phase::Scroll(y) => {
-                let lines = ((y - e.page.y.0) / H).trunc() as i32;
+                let lines = ((y - e.page.y.0) / self.metrics.get().height).trunc() as i32;
                 if lines != 0 {
                     self.touch
                         .phase
-                        .replace(Phase::Scroll(y - lines as f32 * H));
+                        .replace(Phase::Scroll(y - lines as f32 * self.metrics.get().height));
                     self.wheel(lines, e.location, e.modifiers);
                 }
                 return;
@@ -217,10 +220,14 @@ impl Widget {
         let right = self.center(b);
         let offset = self.touch.origin.get();
         let rect = bounds(
-            offset + point(left.x.min(right.x) - px(self.width / 2.), left.y - px(H)),
+            offset
+                + point(
+                    left.x.min(right.x) - px(self.metrics.get().width / 2.),
+                    left.y - px(self.metrics.get().height),
+                ),
             size(
-                (left.x - right.x).abs() + px(self.width),
-                right.y - left.y + px(2. * H),
+                (left.x - right.x).abs() + px(self.metrics.get().width),
+                right.y - left.y + px(2. * self.metrics.get().height),
             ),
         );
         let host = if self.focused.get_untracked() {
@@ -272,9 +279,9 @@ impl Widget {
             Some(
                 pos + point(
                     px(if first {
-                        -self.width / 2.
+                        -self.metrics.get().width / 2.
                     } else {
-                        self.width / 2.
+                        self.metrics.get().width / 2.
                     }),
                     px(if first { -7. } else { 7. }),
                 ),
@@ -299,7 +306,7 @@ impl Widget {
                     .absolute()
                     .bg(tint)
                     .w(px(2.))
-                    .h(px(H))
+                    .h(px(self.metrics.get().height))
                     .left(px(15.))
                     .top(px(if first { 14. } else { 0. }))
                     .pointer_events(PointerEvents::None),

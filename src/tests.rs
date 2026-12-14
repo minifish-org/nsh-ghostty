@@ -115,23 +115,27 @@ fn named_keys_control_chords_and_application_mode() {
     let mut t = session();
     let plain = Modifiers::default();
     assert_eq!(
-        t.encode("Backspace", "Backspace", plain, Press).unwrap(),
+        t.encode("Backspace", "Backspace", plain, Press, false)
+            .unwrap(),
         b"\x7f"
     );
-    assert_eq!(t.encode("Enter", "Enter", plain, Press).unwrap(), b"\r");
-    assert_eq!(t.encode(" ", "Space", plain, Press).unwrap(), b" ");
+    assert_eq!(
+        t.encode("Enter", "Enter", plain, Press, false).unwrap(),
+        b"\r"
+    );
+    assert_eq!(t.encode(" ", "Space", plain, Press, false).unwrap(), b" ");
     let ctrl = Modifiers {
         ctrl: true,
         ..plain
     };
-    assert_eq!(t.encode("c", "KeyC", ctrl, Press).unwrap(), b"\x03");
+    assert_eq!(t.encode("c", "KeyC", ctrl, Press, false).unwrap(), b"\x03");
     assert_eq!(
-        t.encode("ArrowUp", "ArrowUp", plain, Press).unwrap(),
+        t.encode("ArrowUp", "ArrowUp", plain, Press, false).unwrap(),
         b"\x1b[A"
     );
     t.feed(b"\x1b[?1h");
     assert_eq!(
-        t.encode("ArrowUp", "ArrowUp", plain, Press).unwrap(),
+        t.encode("ArrowUp", "ArrowUp", plain, Press, false).unwrap(),
         b"\x1bOA"
     );
 }
@@ -289,4 +293,58 @@ fn rolling_history_keeps_the_tui_at_the_live_edge() {
         app.run_for(Duration::from_millis(100)).unwrap();
         assert!(app.shows(&format!("current-{n}")), "batch {n}");
     }
+}
+
+#[test]
+fn switching_appearance_recolors_existing_ansi_cells_and_preserves_truecolor() {
+    use crate::session::rgb8;
+    let mut t = session();
+    t.feed(b"\x1b[?2031h\x1b[37mA\x1b[97mB\x1b[90mC\x1b[38;2;31;45;117mD");
+    for (dark, expected) in [
+        (false, [0x5f6068, 0x111214, 0x576881]),
+        (true, [0xdce3ef, 0xffffff, 0x778499]),
+    ] {
+        assert!(t.appearance(dark).unwrap().is_some());
+        let (fg, bg) = crate::default_colors(dark);
+        t.screen
+            .read(&t.vt, |f| {
+                assert_eq!(f.colors.foreground, rgb8(fg));
+                assert_eq!(f.colors.background, rgb8(bg));
+                for (index, color) in [7, 15, 8].into_iter().zip(expected) {
+                    assert_eq!(f.colors.palette[index], rgb8(color));
+                }
+                assert_eq!(
+                    f.lines[0].runs[3].style.fg_color,
+                    StyleColor::Rgb(rgb8(0x1f2d75))
+                );
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn option_word_motion_respects_application_keyboard_mode() {
+    use ghostty_vt::key::Action::Press;
+    let mut t = session();
+    let alt = nsh_core::keymap::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    assert_eq!(t.encode("b", "KeyB", alt, Press, true).unwrap(), b"\x1bb");
+    assert_eq!(
+        t.encode("ArrowLeft", "ArrowLeft", alt, Press, true)
+            .unwrap(),
+        b"\x1bb"
+    );
+    assert_eq!(
+        t.encode("ArrowRight", "ArrowRight", alt, Press, true)
+            .unwrap(),
+        b"\x1bf"
+    );
+    t.feed(b"\x1b[>1u");
+    assert_eq!(
+        t.encode("ArrowLeft", "ArrowLeft", alt, Press, true)
+            .unwrap(),
+        b"\x1b[1;3D"
+    );
 }

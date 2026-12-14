@@ -8,6 +8,7 @@ mod images;
 mod input;
 #[cfg(target_os = "ios")]
 mod ios;
+mod links;
 mod pointer;
 mod screen;
 mod session;
@@ -27,19 +28,54 @@ use std::time::Duration;
 const FAMILY: &str = "Menlo";
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
 const FAMILY: &str = "monospace";
-const FONT_SIZE: f32 = 13.;
+pub const FONT_SIZE: f32 = 13.;
 pub const LINE_HEIGHT: f32 = 18.;
 pub const TUI_CELL_WIDTH: f32 = 8.;
 /// NSH reserves the last column for its scrollbar once history appears.
 /// Include this extra column in the view width even on a fresh attachment.
 pub const TUI_SCROLLBAR_COLS: u16 = 1;
 
+/// Default text (also the cursor) and background as 24-bit sRGB values.
+/// The display reported by a remote viewer must match the rendered palette.
+pub const fn default_colors(dark: bool) -> (u32, u32) {
+    if dark {
+        (0xebf0f8, 0x161922)
+    } else {
+        (0x1b2331, 0xf8f9fb)
+    }
+}
+
 /// The host and the component must agree on the initial attach geometry.
 pub fn cell_width(tui: bool) -> f32 {
-    if tui {
-        TUI_CELL_WIDTH
-    } else {
-        (measure_text(&format!("{FONT_SIZE}px {FAMILY}"), "0000000000").0 / 10.).max(1.)
+    CellMetrics::measure(tui, FONT_SIZE).width
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CellMetrics {
+    pub font_size: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl CellMetrics {
+    pub fn measure(tui: bool, font_size: f32) -> Self {
+        if tui {
+            return Self {
+                font_size: FONT_SIZE,
+                width: TUI_CELL_WIDTH,
+                height: LINE_HEIGHT,
+            };
+        }
+        let width = measure_text(&format!("{font_size}px {FAMILY}"), "0000000000").0 / 10.;
+        Self {
+            font_size,
+            width: width.max(1.),
+            height: (LINE_HEIGHT * font_size / FONT_SIZE).round().max(1.),
+        }
+    }
+
+    pub fn pixels(self, scale: f32) -> [u32; 2] {
+        [self.width, self.height].map(|n| (n * scale).round().max(1.) as u32)
     }
 }
 
@@ -47,8 +83,18 @@ pub fn cell_width(tui: bool) -> f32 {
 pub struct GhosttyTerminalProps {
     #[prop(default = false)]
     pub tui: Prop<bool>,
+    #[prop(default = FONT_SIZE)]
+    pub font_size: Prop<f32>,
+    #[prop(default = false)]
+    pub option_as_alt: Prop<bool>,
     #[prop(default = false)]
     pub clipboard_write: Prop<bool>,
+    /// The host reports focus and appearance out of band.
+    #[prop(default = false)]
+    pub external_reports: Prop<bool>,
+    /// Only scroll, search and select locally. Never send automatic replies.
+    #[prop(default = false)]
+    pub read_only: Prop<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Event)]
@@ -61,6 +107,10 @@ pub enum GhosttyTerminalEvent {
     ClipboardWrite(SharedString),
     #[args(cols, rows)]
     Resize(u32, u32),
+    #[args(uri)]
+    OpenLink(SharedString),
+    #[args(focused)]
+    FocusChanged(bool),
     #[args(selected)]
     ContextMenu(bool),
     #[args(message)]
@@ -71,7 +121,8 @@ pub enum GhosttyTerminalEvent {
 struct Widget {
     cx: Scope<GhosttyTerminalEvent>,
     session: Stored<Session>,
-    width: f32,
+    metrics: Memo<CellMetrics>,
+    pixel_cell: Stored<[u32; 2]>,
     sink: ElementRef,
     cells: Option<ComponentRef<nsh_base::Terminal>>,
     tracking: Signal<bool>,
@@ -79,6 +130,9 @@ struct Widget {
     hold_timer: Stored<Option<Spawned<()>>>,
     grid: Stored<Option<(u16, u16)>>,
     focused: Signal<bool>,
+    external_reports: bool,
+    read_only: Prop<bool>,
+    option_as_alt: Prop<bool>,
     composition: Signal<Option<String>>,
     #[cfg(target_os = "ios")]
     touch: ios::Touch,
@@ -101,20 +155,34 @@ impl Widget {
         self.revision.update(|rev| *rev = rev.wrapping_add(1));
     }
 
+    fn pixels_per_cell(self) -> [u32; 2] {
+        let scale = if self.cells.is_some() {
+            1.
+        } else {
+            nsh_core::element::desktop::window_state().map_or_else(pixel_ratio, |w| w.scale_factor)
+        };
+        self.metrics.get().pixels(scale)
+    }
+
     fn resize(self, cols: u16, rows: u16) {
-        if self.grid.get() == Some((cols, rows)) {
+        let changed = self.grid.get() != Some((cols, rows));
+        let pixels = self.pixels_per_cell();
+        if !changed && self.pixel_cell.get() == pixels {
             return;
         }
         let Some(events) = self.run(|s| {
-            s.resize(cols, rows, self.width.round() as u32, LINE_HEIGHT as u32)?;
+            s.resize(cols, rows, pixels[0], pixels[1])?;
             Ok(s.effects())
         }) else {
             return;
         };
         self.grid.replace(Some((cols, rows)));
+        self.pixel_cell.replace(pixels);
         self.redraw();
-        self.cx
-            .emit(GhosttyTerminalEvent::Resize(cols.into(), rows.into()));
+        if changed {
+            self.cx
+                .emit(GhosttyTerminalEvent::Resize(cols.into(), rows.into()));
+        }
         self.effects(events);
     }
 
@@ -135,6 +203,7 @@ impl Widget {
         let mut hold = None;
         for event in events {
             match event {
+                Effect::Clipboard(_) | Effect::Reply(_) if self.read_only.get_untracked() => {}
                 Effect::Clipboard(text) => self
                     .cx
                     .emit(GhosttyTerminalEvent::ClipboardWrite(text.into())),
@@ -173,7 +242,7 @@ impl Widget {
     }
 
     fn input(self, bytes: Vec<u8>) {
-        if !bytes.is_empty() {
+        if !bytes.is_empty() && !self.read_only.get_untracked() {
             self.cx.emit(GhosttyTerminalEvent::Input(bytes));
         }
     }
@@ -188,6 +257,7 @@ impl Widget {
         }
         self.run(|s| {
             s.vt.scroll_viewport(ScrollViewport::Bottom);
+            s.gesture.reset(&s.vt);
             s.vt.set_selection(None)?;
             Ok(())
         });
@@ -247,6 +317,9 @@ impl GhosttyTerminalApi {
 #[methods]
 impl GhosttyTerminalApi {
     pub fn focus(&self) {
+        if self.0.read_only.get_untracked() {
+            return;
+        }
         if let Some(api) = self.0.cell_api() {
             api.focus();
         } else {
@@ -272,7 +345,8 @@ pub fn GhosttyTerminal(
     let widget = Widget {
         cx,
         session: stored(session),
-        width: cell_width(tui),
+        metrics: computed(move || CellMetrics::measure(tui, props.font_size.get())),
+        pixel_cell: stored([1, 1]),
         sink: element_ref(),
         cells: tui.then(component_ref::<nsh_base::Terminal>),
         tracking: signal(false),
@@ -280,6 +354,9 @@ pub fn GhosttyTerminal(
         hold_timer: stored(None),
         grid: stored(None),
         focused: signal(false),
+        external_reports: props.external_reports.get_untracked(),
+        read_only: props.read_only,
+        option_as_alt: props.option_as_alt,
         composition: signal(None),
         #[cfg(target_os = "ios")]
         touch: ios::Touch::new(),
@@ -289,7 +366,10 @@ pub fn GhosttyTerminal(
     effect(move || {
         let dark = dark();
         if previous.replace(dark) != dark {
-            if let Some(Some(bytes)) = widget.run(|s| s.appearance(dark)) {
+            if let Some(Some(bytes)) = widget.run(|s| s.appearance(dark))
+                && !widget.external_reports
+                && !widget.read_only.get_untracked()
+            {
                 cx.emit(GhosttyTerminalEvent::Reply(bytes));
             }
             widget.redraw();

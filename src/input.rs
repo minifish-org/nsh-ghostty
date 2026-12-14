@@ -1,6 +1,6 @@
 //! NSH owns native text editing. Only committed text crosses the boundary.
 //! Physical controls and mode-dependent key sequences go through Ghostty.
-use crate::{LINE_HEIGHT, Session, Widget};
+use crate::{Session, Widget};
 use ghostty_vt::{
     error::Result,
     focus,
@@ -93,7 +93,24 @@ impl Session {
         code: &str,
         mods: Modifiers,
         action: Action,
+        option_as_alt: bool,
     ) -> Result<Vec<u8>> {
+        // Legacy shells understand Emacs word motion. An application that
+        // negotiated the Kitty keyboard protocol gets its actual arrow key.
+        let (key, code) = if option_as_alt
+            && mods.alt
+            && !mods.ctrl
+            && !mods.shift
+            && self.vt.kitty_keyboard_flags()? == KittyKeyFlags::DISABLED
+        {
+            match code {
+                "ArrowLeft" => ("b", "KeyB"),
+                "ArrowRight" => ("f", "KeyF"),
+                _ => (key, code),
+            }
+        } else {
+            (key, code)
+        };
         let mut event = key::Event::new()?;
         let name = if code.is_empty() { key } else { code };
         let physical = physical(name);
@@ -122,7 +139,7 @@ impl Session {
         let mut out = Vec::new();
         self.keys
             .set_options_from_terminal(&self.vt)
-            .set_macos_option_as_alt(if cfg!(target_vendor = "apple") {
+            .set_macos_option_as_alt(if cfg!(target_vendor = "apple") && !option_as_alt {
                 key::OptionAsAlt::False
             } else {
                 key::OptionAsAlt::True
@@ -190,7 +207,8 @@ impl Widget {
         if self.composition.get_untracked().is_some() {
             return;
         }
-        if let Some(bytes) = self.run(|s| s.encode(key, code, mods, action)) {
+        let option = self.option_as_alt.get_untracked();
+        if let Some(bytes) = self.run(|s| s.encode(key, code, mods, action, option)) {
             self.typed(bytes);
         }
     }
@@ -243,7 +261,9 @@ impl Widget {
             return;
         }
         self.focused.set(focused);
-        if self.run(|s| s.vt.mode(Mode::FOCUS_EVENT)) == Some(true) {
+        self.cx
+            .emit(crate::GhosttyTerminalEvent::FocusChanged(focused));
+        if !self.external_reports && self.run(|s| s.vt.mode(Mode::FOCUS_EVENT)) == Some(true) {
             let report = if focused {
                 focus::Event::Gained
             } else {
@@ -307,8 +327,14 @@ impl Widget {
             }
             for c in "abcdefghijklmnopqrstuvwxyz0123456789[]\\-=/".chars() {
                 bind(&format!("ctrl+{c}"), &c.to_string());
-                if !apple_keys() {
+                if !apple_keys() || self.option_as_alt.get() {
                     bind(&format!("alt+{c}"), &c.to_string());
+                    if c.is_ascii_alphabetic() && apple_keys() {
+                        bind(
+                            &format!("alt+shift+{c}"),
+                            &c.to_ascii_uppercase().to_string(),
+                        );
+                    }
                 }
             }
             bind("ctrl+space", " ");
@@ -370,10 +396,18 @@ pub fn sink(widget: Widget) -> impl IntoElement {
     let field = input()
         .element_ref(&widget.sink)
         .absolute()
-        .left(move || px(at.get().map_or(0., |p| p.x as f32 * widget.width)))
-        .top(move || px(at.get().map_or(0., |p| p.y as f32 * LINE_HEIGHT)))
+        .left(move || {
+            px(at
+                .get()
+                .map_or(0., |p| p.x as f32 * widget.metrics.get().width))
+        })
+        .top(move || {
+            px(at
+                .get()
+                .map_or(0., |p| p.y as f32 * widget.metrics.get().height))
+        })
         .w(px(1.))
-        .h(px(LINE_HEIGHT))
+        .h(move || px(widget.metrics.get().height))
         .p_0()
         .border(px(0.))
         .pointer_events(PointerEvents::None)

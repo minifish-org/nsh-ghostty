@@ -11,8 +11,10 @@ Each attachment mounts one keyed `ghostty_terminal()` component. Set the
 frontend and clipboard policy at mount. After layout, use
 `GhosttyTerminalApi::write_bytes` for Core's initial paint and subsequent
 ordered bytes. A write may split a UTF-8 sequence or contain several frames.
-Use `cell_width` and `LINE_HEIGHT` when sizing the first attachment. In a
-TUI pane, allow `TUI_SCROLLBAR_COLS` extra columns for NSH's scrollbar so
+Use `CellMetrics::measure(tui, font_size)` for layout in logical points and
+`metrics.pixels(scale)` for the physical cell size sent to Core. The default
+geometry is still available as `cell_width(tui)` and `LINE_HEIGHT`. In a TUI
+pane, allow `TUI_SCROLLBAR_COLS` extra columns for NSH's scrollbar so
 the grid stays the same width when scrollback appears.
 
 - Ghostty owns the grid, scrollback, VT modes, key and mouse encoding,
@@ -31,9 +33,21 @@ the grid stays the same width when scrollback appears.
   initial grid and subsequent changes. `ClipboardWrite` is opt-in and
   accepts plain text for the system clipboard. The host decides whether
   to apply it. `Failure` reports a terminal error to the host.
+- Set `external_reports(true)` at mount if the host handles focus and
+  appearance. The host can use `FocusChanged`, `default_colors(dark)`
+  and the measured cell size for Core's out-of-band reports. This suppresses
+  duplicate in-band focus and theme notifications.
+- In `read_only` mode, input, replies and clipboard writes stay disabled.
+  Layout events still describe the local grid. The host must follow the
+  observed stream's dimensions and withhold resize requests.
+- Canvas supports live `font_size` changes, Shift-click selection extension
+  and drag autoscroll. Command-click emits `OpenLink` for HTTP(S) URLs
+  resolved from OSC 8 or visible text. The host decides whether to open them.
+  The host can set `option_as_alt` reactively for either Option key on
+  macOS. It defaults to native text entry.
 - Herdrlet owns attachment identity, transport, flow control and the
-  clipboard policy. Unmounting the component discards local view state. Herdr Core
-  owns the PTY and process lifetime.
+  clipboard policy. Unmounting discards local view state. Herdr Core owns
+  the PTY and process lifetime.
 
 The [component test](tests/widget.rs) exercises the public interface on
 both paths without starting a shell or connecting to a server.

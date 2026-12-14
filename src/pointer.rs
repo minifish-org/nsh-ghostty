@@ -1,4 +1,4 @@
-use crate::{GhosttyTerminalEvent, LINE_HEIGHT, Session, Widget, input::modifiers};
+use crate::{GhosttyTerminalEvent, Session, Widget, input::modifiers};
 use ghostty_vt::{
     error::Result,
     key,
@@ -52,18 +52,19 @@ impl Widget {
     pub fn cell(self, pos: Location) -> PointCoordinate {
         let (cols, rows) = self.grid.get().unwrap_or((1, 1));
         PointCoordinate {
-            x: ((pos.x.0 / self.width) as u16).min(cols - 1),
-            y: ((pos.y.0 / LINE_HEIGHT) as u32).min(u32::from(rows - 1)),
+            x: ((pos.x.0 / self.metrics.get().width) as u16).min(cols - 1),
+            y: ((pos.y.0 / self.metrics.get().height) as u32).min(u32::from(rows - 1)),
         }
     }
 
     fn pixels(self, pos: Location) -> mouse::Position {
         // The layout has fractional points, but the encoder uses integer pixels.
         let (cols, rows) = self.grid.get().unwrap_or((1, 1));
+        let [w, h] = self.pixel_cell.get().map(|p| p as f32);
+        let cell = self.metrics.get();
         mouse::Position {
-            x: (pos.x.0 / self.width * self.width.round())
-                .clamp(0., cols as f32 * self.width.round() - 1.),
-            y: pos.y.0.clamp(0., rows as f32 * LINE_HEIGHT - 1.),
+            x: (pos.x.0 / cell.width * w).clamp(0., cols as f32 * w - 1.),
+            y: (pos.y.0 / cell.height * h).clamp(0., rows as f32 * h - 1.),
         }
     }
 
@@ -79,7 +80,7 @@ impl Widget {
         }
         let Some(bytes) = self.run(|s| {
             let count = steps.unsigned_abs().min(32) as usize;
-            if s.vt.is_mouse_tracking()? && !mods.shift {
+            if !self.read_only.get_untracked() && s.vt.is_mouse_tracking()? && !mods.shift {
                 let button = if steps < 0 {
                     Button::Four
                 } else {
@@ -92,7 +93,7 @@ impl Widget {
             if s.vt.active_screen()? == Screen::Alternate && s.vt.mode(Mode::ALT_SCROLL)? {
                 let key = if steps < 0 { "ArrowUp" } else { "ArrowDown" };
                 return Ok(s
-                    .encode(key, key, Modifiers::default(), key::Action::Press)?
+                    .encode(key, key, Modifiers::default(), key::Action::Press, false)?
                     .repeat(count));
             }
             s.vt.scroll_viewport(ScrollViewport::Delta(steps as isize));
@@ -111,7 +112,9 @@ impl Widget {
 #[derive(Clone, Copy)]
 enum Drag {
     Program,
+    Link(PointCoordinate),
     Selection,
+    Extend,
     Scrollbar,
 }
 
@@ -121,6 +124,9 @@ pub struct Pointer {
     active: Stored<Option<(Drag, Location)>>,
     start: nsh_core::time::Instant,
     fraction: Stored<f32>,
+    drag_pos: Stored<Location>,
+    scroll_timer: Stored<Option<Spawned<()>>>,
+    link: Stored<Option<String>>,
 }
 
 impl Pointer {
@@ -130,11 +136,15 @@ impl Pointer {
             active: stored(None),
             start: now(),
             fraction: stored(0.),
+            drag_pos: stored(point(px(0.), px(0.))),
+            scroll_timer: stored(None),
+            link: stored(None),
         }
     }
 
     pub fn wheel(self, e: &WheelEvent) {
-        let delta = e.delta.points(px(LINE_HEIGHT)).y.0 / LINE_HEIGHT;
+        let h = self.widget.metrics.get().height;
+        let delta = e.delta.points(px(h)).y.0 / h;
         if !delta.is_finite() {
             return;
         }
@@ -151,10 +161,61 @@ impl Pointer {
     fn scrub(self, pos: Location) {
         let w = self.widget;
         if let Some(sb) = w.run(|s| s.vt.scrollbar()) {
-            let y = pos.y.0 / LINE_HEIGHT / sb.len.max(1) as f32;
+            let y = pos.y.0 / w.metrics.get().height / sb.len.max(1) as f32;
             w.scroll(ScrollViewport::Row(
                 (y.clamp(0., 1.) * sb.total.saturating_sub(sb.len) as f32) as usize,
             ));
+        }
+    }
+
+    fn stop_scroll(self) {
+        if let Some(timer) = self.scroll_timer.replace(None) {
+            timer.cancel();
+        }
+    }
+
+    fn select(self, pos: Location, tick: bool) {
+        let w = self.widget;
+        self.drag_pos.replace(pos);
+        let scroll = w.run(|s| {
+            let [width, height] = w.pixel_cell.get();
+            let geometry = gesture::Geometry {
+                cell_width: width,
+                columns: s.vt.cols()?.into(),
+                screen_height: s.vt.rows()? as u32 * height,
+                padding_left: 0,
+            };
+            let x = f64::from(w.pixels(pos).x);
+            // Mouse reports stay inside the grid. Gesture coordinates must
+            // preserve off-screen positions so Ghostty requests autoscroll.
+            let y = f64::from(pos.y.0 / w.metrics.get().height * height as f32);
+            let at = w.cell(pos);
+            let selection = if tick {
+                gesture::AutoscrollTickEvent::new()?
+                    .set_position(x, y)?
+                    .apply(&mut s.gesture, &s.vt, at, geometry)?
+            } else {
+                let cell = s.vt.grid_ref(GridPoint::Viewport(at))?;
+                gesture::DragEvent::new()?.set_position(x, y)?.apply(
+                    &mut s.gesture,
+                    &s.vt,
+                    cell,
+                    geometry,
+                )?
+            };
+            if !tick || selection.is_some() {
+                s.vt.set_selection(selection.as_ref())?;
+            }
+            Ok(s.gesture.autoscroll(&s.vt)? != gesture::Autoscroll::None)
+        });
+        w.redraw();
+        if scroll != Some(true) {
+            self.stop_scroll();
+        } else if self.scroll_timer.with(|t| t.is_none()) {
+            self.scroll_timer
+                .replace(Some(set_interval(Duration::from_millis(40), move || {
+                    self.select(self.drag_pos.get(), true);
+                })));
         }
     }
 
@@ -164,14 +225,29 @@ impl Pointer {
         if w.touch.finger.get() {
             return;
         }
-        w.sink.focus();
+        if !w.read_only.get_untracked() {
+            w.sink.focus();
+        }
+        self.stop_scroll();
+        self.link.replace(None);
         let pos = e.position;
         let Some(owner) = w.run(|s| {
             let bar = s.vt.scrollbar()?;
-            if bar.offset + bar.len < bar.total && pos.x.0 >= s.vt.cols()? as f32 * w.width - 6. {
+            if bar.offset + bar.len < bar.total
+                && pos.x.0 >= s.vt.cols()? as f32 * w.metrics.get().width - 6.
+            {
                 return Ok(Drag::Scrollbar);
             }
-            if !e.modifiers.shift && s.vt.is_mouse_tracking()? {
+            if e.modifiers.cmd
+                && let Some(link) = s.link_at(w.cell(pos))
+            {
+                self.link.replace(Some(link));
+                return Ok(Drag::Link(w.cell(pos)));
+            }
+            if e.modifiers.shift && s.gesture.anchor(&s.vt)?.is_some() {
+                return Ok(Drag::Extend);
+            }
+            if !w.read_only.get_untracked() && !e.modifiers.shift && s.vt.is_mouse_tracking()? {
                 return Ok(Drag::Program);
             }
             let cell = s.vt.grid_ref(GridPoint::Viewport(w.cell(pos)))?;
@@ -180,7 +256,7 @@ impl Pointer {
                 .set_position(pixel.x.into(), pixel.y.into())?
                 .set_time(now().saturating_duration_since(self.start))?
                 .set_repeat_interval(Duration::from_millis(500))?
-                .set_repeat_distance(w.width.into())?
+                .set_repeat_distance(w.pixel_cell.get()[0].into())?
                 .apply(&mut s.gesture, &s.vt, cell)?;
             s.vt.set_selection(selection.as_ref())?;
             Ok(Drag::Selection)
@@ -192,6 +268,8 @@ impl Pointer {
         match owner {
             Drag::Program => w.mouse(pos, Action::Press, Some(Button::Left), e.modifiers),
             Drag::Selection => w.redraw(),
+            Drag::Extend => self.select(pos, false),
+            Drag::Link(_) => {}
             Drag::Scrollbar => self.scrub(pos),
         }
     }
@@ -202,23 +280,11 @@ impl Pointer {
         match self.active.get().map(|a| a.0) {
             Some(Drag::Program) => w.mouse(pos, Action::Motion, Some(Button::Left), e.modifiers),
             Some(Drag::Scrollbar) => self.scrub(pos),
-            Some(Drag::Selection) => {
-                w.run(|s| {
-                    let pixel = w.pixels(pos);
-                    let cell = s.vt.grid_ref(GridPoint::Viewport(w.cell(pos)))?;
-                    let geometry = gesture::Geometry {
-                        cell_width: w.width.round() as u32,
-                        columns: s.vt.cols()?.into(),
-                        screen_height: s.vt.rows()? as u32 * LINE_HEIGHT as u32,
-                        padding_left: 0,
-                    };
-                    let selection = gesture::DragEvent::new()?
-                        .set_position(pixel.x.into(), pixel.y.into())?
-                        .apply(&mut s.gesture, &s.vt, cell, geometry)?;
-                    s.vt.set_selection(selection.as_ref())?;
-                    Ok(())
-                });
-                w.redraw();
+            Some(Drag::Selection | Drag::Extend) => self.select(pos, false),
+            Some(Drag::Link(at)) => {
+                if at != w.cell(pos) {
+                    self.link.replace(None);
+                }
             }
             None if e.pressed_button.is_none()
                 && !e.modifiers.shift
@@ -237,7 +303,16 @@ impl Pointer {
         };
         match owner {
             Drag::Program => w.mouse(pos, Action::Release, Some(Button::Left), mods),
-            Drag::Selection => {
+            Drag::Link(at) => {
+                if let Some(link) = self.link.replace(None)
+                    && at == w.cell(pos)
+                    && w.session.with(|s| s.link_at(at)).as_deref() == Some(link.as_str())
+                {
+                    w.cx.emit(GhosttyTerminalEvent::OpenLink(link.into()));
+                }
+            }
+            Drag::Selection | Drag::Extend => {
+                self.stop_scroll();
                 w.run(|s| gesture::ReleaseEvent::new()?.apply(&mut s.gesture, &s.vt, None));
             }
             Drag::Scrollbar => {}
@@ -255,18 +330,39 @@ impl Pointer {
         };
         #[cfg(target_os = "ios")]
         self.widget.track_touch(e, p);
-        // AppKit can cancel the click during a drag. Its original touch path
-        // still reports release/cancellation, including outside the widget.
-        if matches!(e.phase, TouchPhase::End | TouchPhase::Cancel)
-            && let Some((_, origin)) = self.active.get()
-        {
-            self.end(point(p.page.x - origin.x, p.page.y - origin.y), e.modifiers);
+        // The original touch path follows the drag even where AppKit stops
+        // sending mouse moves to the pane, including beyond its top/bottom.
+        let Some((owner, origin)) = self.active.get() else {
+            return;
+        };
+        let pos = point(p.page.x - origin.x, p.page.y - origin.y);
+        match e.phase {
+            TouchPhase::Move
+                if matches!(owner, Drag::Selection | Drag::Extend)
+                    && (pos.y.0 < 0.
+                        || pos.y.0
+                            >= self.widget.grid.get().unwrap_or((1, 1)).1 as f32
+                                * self.widget.metrics.get().height)
+                    && self.drag_pos.get() != pos =>
+            {
+                self.select(pos, false)
+            }
+            TouchPhase::End | TouchPhase::Cancel => {
+                if matches!(e.phase, TouchPhase::Cancel) {
+                    self.link.replace(None);
+                }
+                self.end(pos, e.modifiers);
+            }
+            _ => {}
         }
     }
 
     pub fn menu(self, e: &ContextMenuEvent) {
         let w = self.widget;
-        if !e.modifiers.shift && w.run(|s| s.vt.is_mouse_tracking()) == Some(true) {
+        if !w.read_only.get_untracked()
+            && !e.modifiers.shift
+            && w.run(|s| s.vt.is_mouse_tracking()) == Some(true)
+        {
             for a in [Action::Press, Action::Release] {
                 w.mouse(e.position, a, Some(Button::Right), e.modifiers);
             }

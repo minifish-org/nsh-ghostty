@@ -208,7 +208,7 @@ pub fn view(widget: Widget, cells: ComponentRef<nsh_base::Terminal>) -> impl Int
                 .on_data(move |s: &SharedString| widget.input(s.as_bytes().to_vec())),
         )
         .child(when(
-            move || widget.tracking.get(),
+            move || widget.tracking.get() && !widget.read_only.get(),
             move || {
                 let pointer = Pointer::new(widget);
                 nsh_core::element::view()
