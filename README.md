@@ -24,8 +24,8 @@ the grid stays the same width when scrollback appears.
   cell-based terminal widget. The TUI uses the same Ghostty session via
   `TerminalEmulator`. It supports application cursor keys and bracketed
   paste. When the program requests mouse reports, the TUI forwards wheel
-  events through Ghostty. This requires a TUI backend that dispatches
-  `on_wheel`. Otherwise NSH handles normal scrollback.
+  events through Ghostty. NSH 0.10.0 dispatches `on_wheel` in the TUI.
+  Without mouse reporting, NSH handles normal scrollback.
   The TUI does not display Kitty graphics or implement the full Kitty
   keyboard protocol.
 - `Input` carries user bytes. `Reply` carries automatic terminal responses.
@@ -70,7 +70,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-NSH 0.7.0 and the `ghostty-vt` 0.9.0 bindings use Apache-2.0.
+[NSH 0.10.0](https://github.com/longbridge/nsh/releases/tag/v0.10.0)
+and the `ghostty-vt` 0.9.0 bindings use Apache-2.0.
 They link to libghostty-vt 1.0.1 under MIT. See
 [Herdrlet's integration notes](https://github.com/minifish-org/herdrlet/blob/main/docs/integration.md)
 for platform checks and instructions for using a real Core.

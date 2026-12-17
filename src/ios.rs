@@ -261,7 +261,7 @@ impl Widget {
                 if let Some(text) = self.run(|s| s.selection_text())
                     && !text.is_empty()
                 {
-                    drop(set_clipboard(text));
+                    drop(set_clipboard_text(text));
                 }
                 self.dismiss_selection();
             } else if action.as_str() == EditAction::SelectAll.js_name() {
