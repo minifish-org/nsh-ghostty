@@ -269,15 +269,13 @@ impl Pointer {
         };
         let origin = point(e.page_position.x - pos.x, e.page_position.y - pos.y);
         self.active.replace(Some((owner, origin)));
+        self.drag_pos.replace(pos);
         match owner {
             Drag::Program => {
                 w.redraw();
                 w.mouse(pos, Action::Press, Some(Button::Left), e.modifiers);
             }
-            Drag::Selection => {
-                self.drag_pos.replace(pos);
-                w.redraw();
-            }
+            Drag::Selection => w.redraw(),
             Drag::Extend => self.select(pos, false),
             Drag::Link(_) => {}
             Drag::Scrollbar => self.scrub(pos),
@@ -288,7 +286,10 @@ impl Pointer {
         let w = self.widget;
         let pos = e.position;
         match self.active.get().map(|a| a.0) {
-            Some(Drag::Program) => w.mouse(pos, Action::Motion, Some(Button::Left), e.modifiers),
+            Some(Drag::Program) => {
+                self.drag_pos.replace(pos);
+                w.mouse(pos, Action::Motion, Some(Button::Left), e.modifiers);
+            }
             Some(Drag::Scrollbar) => self.scrub(pos),
             Some(Drag::Selection | Drag::Extend) => self.select(pos, false),
             Some(Drag::Link(at)) => {
@@ -311,8 +312,16 @@ impl Pointer {
         let Some((owner, _)) = self.active.replace(None) else {
             return;
         };
+        // Mouse-up can land in a new cell. Both Ghostty and tracking
+        // programs can extend on motion and only finalize on release.
+        let moved = || w.cell(pos) != w.cell(self.drag_pos.get());
         match owner {
-            Drag::Program => w.mouse(pos, Action::Release, Some(Button::Left), mods),
+            Drag::Program => {
+                if moved() {
+                    w.mouse(pos, Action::Motion, Some(Button::Left), mods);
+                }
+                w.mouse(pos, Action::Release, Some(Button::Left), mods);
+            }
             Drag::Link(at) => {
                 if let Some(link) = self.link.replace(None)
                     && at == w.cell(pos)
@@ -322,9 +331,7 @@ impl Pointer {
                 }
             }
             Drag::Selection | Drag::Extend => {
-                // Mouse-up can land beyond the last motion. Ghostty updates
-                // selection on DragEvent, while ReleaseEvent only ends it.
-                if w.cell(pos) != w.cell(self.drag_pos.get()) {
+                if moved() {
                     self.select(pos, false);
                 }
                 self.stop_scroll();

@@ -243,13 +243,38 @@ fn mac_agent_pointer_press_does_not_blur_and_refocus_the_input() {
         .unwrap();
     app.run_for(Duration::from_millis(80)).unwrap();
     let down = b"\x1b[<0;41;13M";
+    let last_move = b"\x1b[<32;46;13M";
     let up = b"\x1b[<0;46;13m";
     assert!(
-        app.shows(&format!("events I{down:?} I{up:?}")),
+        app.shows(&format!("events I{down:?} I{last_move:?} I{up:?}")),
         "{:?}",
         app.screen().texts()
     );
     assert!(app.shows("focus+"), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn a_tracking_program_sees_the_final_cell_as_motion_before_release() {
+    let mut app = mount(false);
+    app.press("id:track").unwrap();
+    let plain = Modifiers::default();
+    // Codex extends its selection on motion and finalizes it on release.
+    // AppKit can coalesce the last movement into the mouse-up event.
+    pointer(&mut app, EventKind::PressDown, 1., 8., plain);
+    pointer(&mut app, EventKind::MouseMove, 17., 8., plain);
+    pointer(&mut app, EventKind::MouseUp, 33., 8., plain);
+    pointer(&mut app, EventKind::MouseUp, 33., 8., plain);
+    let expected = format!(
+        "events I{:?} I{:?} I{:?} I{:?}",
+        b"\x1b[<0;1;1M", b"\x1b[<32;3;1M", b"\x1b[<32;5;1M", b"\x1b[<0;5;1m",
+    );
+    assert!(app.shows(&expected), "{:?}", app.screen().texts());
+
+    // A normal click in the same cell must not become a drag.
+    pointer(&mut app, EventKind::PressDown, 1., 8., plain);
+    pointer(&mut app, EventKind::MouseUp, 2., 8., plain);
+    let expected = format!("{expected} I{:?} I{:?}", b"\x1b[<0;1;1M", b"\x1b[<0;1;1m");
+    assert!(app.shows(&expected), "{:?}", app.screen().texts());
 }
 
 #[test]
