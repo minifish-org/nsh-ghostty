@@ -26,7 +26,7 @@ jobs:
           app="$RUNNER_TEMP/herdrlet"
           git init --object-format=sha256 "$app"
           git -C "$app" fetch --depth=1 https://github.com/minifish-org/herdrlet.git \
-            c0bb8ec2dee0695c840c9d50b6c74e20ba4093e5d6fd65621cd17e44a583fcd0
+            479f94ef3ab4224ceb6add63ae7ab114784727c31531a49b200891c2c9ff3526
           git -C "$app" checkout --detach FETCH_HEAD
           cd "$app"
           cargo fetch --locked --target aarch64-apple-darwin
