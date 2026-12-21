@@ -56,6 +56,11 @@ the grid stays the same width when scrollback appears.
 The [component test](tests/widget.rs) exercises the public interface on
 both paths without starting a shell or connecting to a server.
 
+For every change and before release, also run the
+[Herdrlet core experience checks](https://github.com/minifish-org/herdrlet/blob/main/docs/agent-checks.md)
+against this checkout. CI pins a Herdrlet revision and tests real Codex
+and Pi on a disposable Mac. See [AGENTS.md](AGENTS.md) for the commands.
+
 ## Build and test
 
 Use rustup with the checked-in Rust 1.97.0 toolchain. On Apple Silicon

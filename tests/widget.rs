@@ -19,8 +19,16 @@ struct FixtureProps {
 fn Fixture(props: FixtureProps) -> impl IntoElement {
     let terminal = component_ref::<GhosttyTerminal>();
     let events = signal(String::new());
+    let focus = signal(String::new());
     let grid = signal(String::new());
     let wide = signal(false);
+    // Independent of test clicks so output can arrive with the button held.
+    nsh_core::element::on_host_event("output", move |data| {
+        let api = terminal.api::<GhosttyTerminalApi>().unwrap();
+        for chunk in data.as_str().unwrap().as_bytes().chunks(3) {
+            api.write_bytes(chunk);
+        }
+    });
     let cw = if props.tui {
         measure_text("13px monospace", "0000000000").0 / 10.
     } else {
@@ -43,6 +51,9 @@ fn Fixture(props: FixtureProps) -> impl IntoElement {
                 .w(move || px(cw * (extra + if wide.get() { 91.3 } else { 80.3 })))
                 .h(px(435.))
                 .clipboard_write(true)
+                .on_focus_changed(move |has_focus: &bool| {
+                    focus.update(|log| log.push(if *has_focus { '+' } else { '-' }));
+                })
                 .on_input(move |input: &Vec<u8>| {
                     events.update(|v| v.push_str(&format!(" I{input:?}")))
                 })
@@ -85,6 +96,17 @@ fn Fixture(props: FixtureProps) -> impl IntoElement {
         )
         .child(
             view()
+                .test_id("agent")
+                .w(px(90.))
+                .h(px(20.))
+                .on_press(move || {
+                    let api = terminal.api::<GhosttyTerminalApi>().unwrap();
+                    api.write_bytes(b"\x1b[?1004h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[>5u");
+                    api.focus();
+                }),
+        )
+        .child(
+            view()
                 .test_id("lines")
                 .w(px(90.))
                 .h(px(20.))
@@ -108,6 +130,7 @@ fn Fixture(props: FixtureProps) -> impl IntoElement {
                 }),
         )
         .child(text(move || format!("grid{}", grid.get())))
+        .child(text(move || format!("focus{}", focus.get())))
         .child(text(move || format!("events{}", events.get())))
 }
 
@@ -124,6 +147,7 @@ fn mount_with(tui: bool, read_only: bool, option: bool) -> Headless {
         }
     }));
     config.environment.os = nsh_core::platform::Os::MacOs;
+    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
     config.viewport = size(px(1200.), px(700.));
     config.clock = Clock::manual(SystemTime::UNIX_EPOCH);
     let mut app = Headless::start(config).unwrap();
@@ -178,6 +202,14 @@ fn both_paths_report_geometry_and_keep_program_replies_separate() {
     }
 }
 
+fn answer(app: &mut Headless) {
+    let output = format!(
+        "\x1b[?2026h\x1b[H\x1b[32m{}\x1b[0m中文 🐈\r\n    return 42;\x1b[?2026l",
+        "x".repeat(79)
+    );
+    app.send_host_event("output", output.into()).unwrap();
+}
+
 fn pointer(app: &mut Headless, kind: EventKind, x: f32, y: f32, modifiers: Modifiers) {
     let pane = app.screen().id("label:Terminal").unwrap();
     let position = point(px(x), px(y));
@@ -197,6 +229,177 @@ fn pointer(app: &mut Headless, kind: EventKind, x: f32, y: f32, modifiers: Modif
     };
     app.engine().control().dispatch_event(pane, kind, payload);
     app.run_for(Duration::from_millis(10)).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_agent_pointer_press_does_not_blur_and_refocus_the_input() {
+    let mut app = mount(false);
+    app.press("id:agent").unwrap();
+    app.wait_for("text:focus+").unwrap();
+    // Use the desktop press path. Directly dispatching PressDown skips
+    // NSH's decision to end editing outside a focused input.
+    app.drag("label:Terminal", point(px(40.), px(0.)), Default::default())
+        .unwrap();
+    app.run_for(Duration::from_millis(80)).unwrap();
+    let down = b"\x1b[<0;41;13M";
+    let up = b"\x1b[<0;46;13m";
+    assert!(
+        app.shows(&format!("events I{down:?} I{up:?}")),
+        "{:?}",
+        app.screen().texts()
+    );
+    assert!(app.shows("focus+"), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn mouse_tracking_delivers_one_press_drag_release_and_no_local_selection() {
+    let mut app = mount(false);
+    app.press("id:track").unwrap();
+    answer(&mut app);
+    let plain = Modifiers::default();
+    // Pi copies on release. Losing or repeating that last report changes
+    // the contents of the clipboard even if the highlight looks right.
+    pointer(&mut app, EventKind::PressDown, 1., 8., plain);
+    pointer(&mut app, EventKind::MouseMove, 1., 45., plain);
+    pointer(&mut app, EventKind::MouseUp, 1., 45., plain);
+    pointer(&mut app, EventKind::MouseUp, 1., 45., plain);
+    let expected = format!(
+        "events I{:?} I{:?} I{:?}",
+        b"\x1b[<0;1;1M", b"\x1b[<32;1;3M", b"\x1b[<0;1;3m",
+    );
+    assert!(app.shows(&expected), "{:?}", app.screen().texts());
+    app.press("id:copy").unwrap();
+    assert!(app.shows("events"), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn agent_paste_is_one_input_and_clears_the_previous_local_selection() {
+    let mut app = mount(false);
+    answer(&mut app);
+    app.press("id:agent").unwrap();
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    pointer(&mut app, EventKind::PressDown, 1., 45., shift);
+    pointer(&mut app, EventKind::MouseMove, 160., 45., shift);
+    pointer(&mut app, EventKind::MouseUp, 160., 45., shift);
+    assert!(app.shows("events"), "{:?}", app.screen().texts());
+    app.press("id:copy").unwrap();
+    assert!(
+        app.shows("events     return 42;"),
+        "{:?}",
+        app.screen().texts()
+    );
+    let mut paste = nsh_core::PasteEvent::default();
+    paste.text = "中文 🐈\n    return 42;".into();
+    app.paste("label:Terminal input", &paste).unwrap();
+    let bytes = format!("\x1b[200~{}\x1b[201~", paste.text);
+    assert!(
+        app.shows(&format!("events     return 42; I{:?}", bytes.as_bytes())),
+        "{:?}",
+        app.screen().texts()
+    );
+    app.press("id:copy").unwrap();
+    assert!(app.shows("events"), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn local_drags_include_the_release_cell_even_if_the_last_move_was_short() {
+    for shift in [false, true] {
+        for reverse in [false, true] {
+            let mut app = mount(false);
+            if shift {
+                app.press("id:track").unwrap();
+            }
+            app.send_host_event("output", "SAMPLE END".into()).unwrap();
+            let mods = Modifiers {
+                shift,
+                ..Default::default()
+            };
+            let (start, last_move, up) = if reverse {
+                (80., 18., 1.)
+            } else {
+                (1., 60., 80.)
+            };
+            pointer(&mut app, EventKind::PressDown, start, 8., mods);
+            pointer(&mut app, EventKind::MouseMove, last_move, 8., mods);
+            pointer(&mut app, EventKind::MouseUp, up, 8., mods);
+            app.press("id:copy").unwrap();
+            assert!(
+                app.shows("events SAMPLE END"),
+                "shift={shift} reverse={reverse}: {:?}",
+                app.screen().texts()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_click_after_a_drag_does_not_extend_the_old_selection() {
+    let mut app = mount(false);
+    app.send_host_event("output", "SAMPLE END".into()).unwrap();
+    let plain = Modifiers::default();
+    pointer(&mut app, EventKind::PressDown, 1., 8., plain);
+    pointer(&mut app, EventKind::MouseMove, 80., 8., plain);
+    pointer(&mut app, EventKind::MouseUp, 80., 8., plain);
+    pointer(&mut app, EventKind::PressDown, 34., 8., plain);
+    pointer(&mut app, EventKind::MouseUp, 35., 8., plain);
+    app.press("id:copy").unwrap();
+    assert!(app.shows("events"), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn selecting_a_streamed_answer_preserves_unicode_wraps_and_indentation() {
+    for reverse in [false, true] {
+        let mut app = mount(false);
+        answer(&mut app);
+        let (mut a, mut b) = ((1., 8.), (160., 45.));
+        if reverse {
+            std::mem::swap(&mut a, &mut b);
+        }
+        let plain = Modifiers::default();
+        pointer(&mut app, EventKind::PressDown, a.0, a.1, plain);
+        pointer(&mut app, EventKind::MouseMove, b.0, b.1, plain);
+        pointer(&mut app, EventKind::MouseUp, b.0, b.1, plain);
+        app.press("id:copy").unwrap();
+        let expected = format!("events {}中文 🐈|    return 42;", "x".repeat(79));
+        assert!(
+            app.shows(&expected),
+            "reverse={reverse}: {:?}",
+            app.screen().texts()
+        );
+    }
+}
+
+#[test]
+fn the_program_can_refresh_its_status_during_a_shift_drag() {
+    let mut app = mount(false);
+    app.press("id:agent").unwrap();
+    answer(&mut app);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    pointer(&mut app, EventKind::PressDown, 1., 45., shift);
+    pointer(&mut app, EventKind::MouseMove, 80., 45., shift);
+    // A synchronized status-line update starts during the drag. The DSR
+    // reply proves the cursor moved while the button was still down.
+    app.send_host_event("output", "\x1b[?2026h\x1b[24;1Hbusy\x1b[6n".into())
+        .unwrap();
+    let reply = format!("events R{:?}", b"\x1b[24;5R");
+    app.wait_for(&format!("text:{reply}")).unwrap();
+    pointer(&mut app, EventKind::MouseMove, 160., 45., shift);
+    app.send_host_event("output", "\x1b[?2026l".into()).unwrap();
+    pointer(&mut app, EventKind::MouseUp, 160., 45., shift);
+    assert!(app.shows(&reply));
+    app.press("id:copy").unwrap();
+    assert!(
+        app.shows("events     return 42;"),
+        "{:?}",
+        app.screen().texts()
+    );
 }
 
 #[test]

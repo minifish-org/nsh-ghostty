@@ -274,7 +274,10 @@ impl Pointer {
                 w.redraw();
                 w.mouse(pos, Action::Press, Some(Button::Left), e.modifiers);
             }
-            Drag::Selection => w.redraw(),
+            Drag::Selection => {
+                self.drag_pos.replace(pos);
+                w.redraw();
+            }
             Drag::Extend => self.select(pos, false),
             Drag::Link(_) => {}
             Drag::Scrollbar => self.scrub(pos),
@@ -319,6 +322,11 @@ impl Pointer {
                 }
             }
             Drag::Selection | Drag::Extend => {
+                // Mouse-up can land beyond the last motion. Ghostty updates
+                // selection on DragEvent, while ReleaseEvent only ends it.
+                if w.cell(pos) != w.cell(self.drag_pos.get()) {
+                    self.select(pos, false);
+                }
                 self.stop_scroll();
                 w.run(|s| gesture::ReleaseEvent::new()?.apply(&mut s.gesture, &s.vt, None));
             }

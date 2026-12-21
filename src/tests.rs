@@ -94,6 +94,29 @@ fn separate_replies_and_clipboard_in_stream_order() {
 }
 
 #[test]
+fn a_fragmented_agent_clipboard_write_is_delivered_once_during_a_redraw() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let text = "fn 示例() {\n    🐈\n}";
+    let data = STANDARD.encode(text);
+    // Cover BEL and ST terminators, with a redraw on either side.
+    for end in ["\x07", "\x1b\\"] {
+        let stream = format!("\x1b[?2026h\x1b]52;c;{data}{end}\x1b[?2026l");
+        for split in 0..=stream.len() {
+            let mut t = session();
+            let mut effects = t.feed(&stream.as_bytes()[..split]);
+            effects.extend(t.feed(&stream.as_bytes()[split..]));
+            assert!(
+                matches!(
+                    &effects[..],
+                    [Effect::Hold(true), Effect::Clipboard(s), Effect::Hold(false)] if s == text
+                ),
+                "split {split}, end {end:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn selection_and_paste_use_ghostty_modes() {
     let mut t = session();
     t.feed("中文\r\ntwo\x1b[?2004h".as_bytes());
