@@ -279,6 +279,13 @@ pub fn view(w: Widget) -> impl IntoElement {
         .h_full()
         .overflow_hidden()
         .label("Terminal")
+        // NSH otherwise blurs the native input on mouse-down, just before
+        // Pointer::down refocuses it. A focus-out mid-drag cancels selection
+        // in programs that track the mouse.
+        .when(
+            cfg!(target_os = "macos") && !w.read_only.get_untracked(),
+            |pane| pane.focusable(false),
+        )
         .on_layout(move |b: &Bounds<Points>| {
             if b.size == extent.get_untracked().size {
                 return;

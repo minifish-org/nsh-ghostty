@@ -141,6 +141,23 @@ fn named_keys_control_chords_and_application_mode() {
 }
 
 #[test]
+fn command_c_only_reaches_programs_with_extended_keys() {
+    use ghostty_vt::key::Action::Press;
+    use nsh_core::keymap::Modifiers;
+    let mut t = session();
+    let cmd = Modifiers {
+        cmd: true,
+        ..Default::default()
+    };
+    let copy = |t: &mut Session| t.encode("c", "KeyC", cmd, Press, false).unwrap();
+    assert!(copy(&mut t).is_empty());
+    t.feed(b"\x1b[>5u");
+    assert_eq!(copy(&mut t), b"\x1b[99;9u");
+    t.feed(b"\x1b[<u");
+    assert!(copy(&mut t).is_empty());
+}
+
+#[test]
 fn composition_is_committed_once() {
     let mut input = super::input::TextEdit::default();
     assert_eq!(input.change("a", false), b"a");

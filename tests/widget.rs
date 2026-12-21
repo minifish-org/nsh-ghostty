@@ -229,6 +229,40 @@ fn shift_extends_selection_and_command_click_follows_web_link() {
 }
 
 #[test]
+fn program_press_clears_local_text_and_the_shift_anchor() {
+    let mut app = mount(false);
+    app.press("id:track").unwrap();
+    app.press("id:lines").unwrap();
+    let plain = Modifiers::default();
+    let shift = Modifiers {
+        shift: true,
+        ..plain
+    };
+    let drag = |app: &mut Headless, y, mods| {
+        pointer(app, EventKind::PressDown, 1., y, mods);
+        pointer(app, EventKind::MouseMove, 60., y, mods);
+        pointer(app, EventKind::MouseUp, 60., y, mods);
+    };
+    drag(&mut app, 8., shift);
+    app.press("id:copy").unwrap();
+    assert!(app.shows("events line37"), "{:?}", app.screen().texts());
+
+    drag(&mut app, 27., plain);
+    let press = format!("events line37 I{:?}", b"\x1b[<0;1;2M");
+    assert!(
+        app.screen().texts().iter().any(|s| s.starts_with(&press)),
+        "{:?}",
+        app.screen().texts()
+    );
+    app.press("id:copy").unwrap();
+    assert!(app.shows("events"), "{:?}", app.screen().texts());
+
+    drag(&mut app, 45., shift);
+    app.press("id:copy").unwrap();
+    assert!(app.shows("events line39"), "{:?}", app.screen().texts());
+}
+
+#[test]
 fn holding_a_drag_above_the_grid_scrolls_until_release() {
     let mut app = mount(false);
     app.press("id:lines").unwrap();

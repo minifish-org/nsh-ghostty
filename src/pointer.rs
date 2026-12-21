@@ -248,6 +248,10 @@ impl Pointer {
                 return Ok(Drag::Extend);
             }
             if !w.read_only.get_untracked() && !e.modifiers.shift && s.vt.is_mouse_tracking()? {
+                // The program owns this press. Neither Copy nor the next
+                // Shift-drag should reuse the previous local selection.
+                s.gesture.reset(&s.vt);
+                s.vt.set_selection(None)?;
                 return Ok(Drag::Program);
             }
             let cell = s.vt.grid_ref(GridPoint::Viewport(w.cell(pos)))?;
@@ -266,7 +270,10 @@ impl Pointer {
         let origin = point(e.page_position.x - pos.x, e.page_position.y - pos.y);
         self.active.replace(Some((owner, origin)));
         match owner {
-            Drag::Program => w.mouse(pos, Action::Press, Some(Button::Left), e.modifiers),
+            Drag::Program => {
+                w.redraw();
+                w.mouse(pos, Action::Press, Some(Button::Left), e.modifiers);
+            }
             Drag::Selection => w.redraw(),
             Drag::Extend => self.select(pos, false),
             Drag::Link(_) => {}
