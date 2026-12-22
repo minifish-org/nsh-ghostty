@@ -8,7 +8,7 @@ use nsh_core::{canvas::CanvasTextBaseline, prelude::*};
 use std::time::Duration;
 
 use crate::{
-    CellMetrics, FAMILY, Widget, input, pointer::Pointer, screen::Frame, session::Highlight,
+    CellMetrics, Widget, canvas_font, input, pointer::Pointer, screen::Frame, session::Highlight,
 };
 
 fn color(c: RgbColor) -> Hsla {
@@ -70,7 +70,7 @@ struct Overlay {
     scroll: Scrollbar,
 }
 
-fn draw(frame: &Frame, cell: CellMetrics, overlay: Overlay) -> Painter {
+fn draw(frame: &Frame, cell: CellMetrics, family: &str, overlay: Overlay) -> Painter {
     let CellMetrics {
         width: w,
         height: h,
@@ -132,7 +132,7 @@ fn draw(frame: &Frame, cell: CellMetrics, overlay: Overlay) -> Painter {
     }
     p = frame.images.paint(p, ImageLayer::BelowText, w, h);
     let fonts = ["", "bold ", "italic ", "italic bold "]
-        .map(|prefix| format!("{prefix}{font_size}px {FAMILY}"));
+        .map(|prefix| canvas_font(prefix, font_size, family));
     let mut font = None;
     let mut fill = None;
     for (row, line) in frame.lines.iter().enumerate() {
@@ -249,7 +249,9 @@ pub fn view(w: Widget) -> impl IntoElement {
                 matches: s.highlights()?,
                 scroll: s.vt.scrollbar()?,
             };
-            s.screen.read(&s.vt, |f| draw(f, w.metrics.get(), overlay))
+            s.screen.read(&s.vt, |f| {
+                draw(f, w.metrics.get(), &w.font_family.get(), overlay)
+            })
         })
         .unwrap_or_default()
     })

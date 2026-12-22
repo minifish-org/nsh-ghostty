@@ -58,8 +58,24 @@ pub struct CellMetrics {
     pub height: f32,
 }
 
+// NSH Canvas takes the same CSS shorthand for measuring and drawing.
+fn canvas_font(prefix: &str, size: f32, family: &str) -> String {
+    let family = if family.trim().is_empty() {
+        FAMILY
+    } else {
+        family
+    };
+    format!("{prefix}{size}px {family}")
+}
+
 impl CellMetrics {
     pub fn measure(tui: bool, font_size: f32) -> Self {
+        Self::measure_with_family(tui, font_size, FAMILY)
+    }
+
+    /// Use the same monospaced family or fallback list as the Canvas view.
+    /// Neither setting changes NSH's TUI cell grid.
+    pub fn measure_with_family(tui: bool, font_size: f32, family: &str) -> Self {
         if tui {
             return Self {
                 font_size: FONT_SIZE,
@@ -67,7 +83,7 @@ impl CellMetrics {
                 height: LINE_HEIGHT,
             };
         }
-        let width = measure_text(&format!("{font_size}px {FAMILY}"), "0000000000").0 / 10.;
+        let width = measure_text(&canvas_font("", font_size, family), "0000000000").0 / 10.;
         Self {
             font_size,
             width: width.max(1.),
@@ -86,6 +102,9 @@ pub struct GhosttyTerminalProps {
     pub tui: Prop<bool>,
     #[prop(default = FONT_SIZE)]
     pub font_size: Prop<f32>,
+    /// NSH Canvas family or fallback list. The first available face must be monospaced.
+    #[prop(default = FAMILY.into())]
+    pub font_family: Prop<SharedString>,
     /// Contrast floor for native text with one theme-dependent color.
     #[prop(default = 1.0)]
     pub minimum_contrast: Prop<f32>,
@@ -125,6 +144,7 @@ pub enum GhosttyTerminalEvent {
 struct Widget {
     cx: Scope<GhosttyTerminalEvent>,
     session: Stored<Session>,
+    font_family: Prop<SharedString>,
     metrics: Memo<CellMetrics>,
     pixel_cell: Stored<[u32; 2]>,
     sink: ElementRef,
@@ -356,7 +376,10 @@ pub fn GhosttyTerminal(
     let widget = Widget {
         cx,
         session: stored(session),
-        metrics: computed(move || CellMetrics::measure(tui, props.font_size.get())),
+        font_family: props.font_family,
+        metrics: computed(move || {
+            CellMetrics::measure_with_family(tui, props.font_size.get(), &props.font_family.get())
+        }),
         pixel_cell: stored([1, 1]),
         sink: element_ref(),
         cells: tui.then(component_ref::<nsh_base::Terminal>),

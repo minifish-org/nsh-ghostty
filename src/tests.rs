@@ -59,6 +59,58 @@ fn clean_rows_do_not_freeze_cursor() {
 }
 
 #[test]
+fn native_font_stack_keeps_ansi_faces_and_tui_geometry() {
+    use super::{CellMetrics, canvas_font};
+    use nsh_core::canvas::CanvasFont;
+
+    let family = "JetBrains Mono NL, monospace, PingFang SC";
+    for (prefix, weight, italic) in [
+        ("", 400, false),
+        ("bold ", 700, false),
+        ("italic ", 400, true),
+        ("italic bold ", 700, true),
+    ] {
+        let face = CanvasFont::parse(&canvas_font(prefix, 16., family)).unwrap();
+        assert_eq!(face.family.as_deref(), Some(family));
+        assert_eq!(face.size.0, 16.);
+        assert_eq!(face.weight, weight);
+        assert_eq!(face.italic, italic);
+    }
+    assert_eq!(
+        CellMetrics::measure_with_family(true, 32., family),
+        CellMetrics::measure(true, 13.)
+    );
+}
+
+#[test]
+fn mixed_graphemes_do_not_shift_following_cells() {
+    let mut t = session();
+    t.feed("a=>中🐈─┼e\u{301}Z".as_bytes());
+    t.screen
+        .read(&t.vt, |frame| {
+            let spans: Vec<_> = frame.lines[0]
+                .runs
+                .iter()
+                .map(|r| (r.col, r.width, r.text.as_str()))
+                .collect();
+            assert_eq!(
+                spans,
+                [
+                    (0, 3, "a=>"),
+                    (3, 2, "中"),
+                    (5, 2, "🐈"),
+                    (7, 1, "─"),
+                    (8, 1, "┼"),
+                    (9, 1, "e\u{301}"),
+                    (10, 1, "Z"),
+                ]
+            );
+            assert_eq!(frame.cursor.viewport.unwrap().x, 11);
+        })
+        .unwrap();
+}
+
+#[test]
 fn text_style_cell_positions_and_alt_screen() {
     let mut t = session();
     t.feed("a界\x1b[38;2;17;34;51mZ".as_bytes());

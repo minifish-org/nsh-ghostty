@@ -11,7 +11,10 @@ Each attachment mounts one keyed `ghostty_terminal()` component. Set the
 frontend and clipboard policy at mount. After layout, use
 `GhosttyTerminalApi::write_bytes` for Core's initial paint and subsequent
 ordered bytes. A write may split a UTF-8 sequence or contain several frames.
-Use `CellMetrics::measure(tui, font_size)` for layout in logical points and
+Use `CellMetrics::measure(tui, font_size)` for the default family or pass
+the same monospaced family list to `.font_family(...)` and
+`CellMetrics::measure_with_family(tui, font_size, family)` for a custom
+Canvas font. These measurements use logical points. Use
 `metrics.pixels(scale)` for the physical cell size sent to Core. The default
 geometry is still available as `cell_width(tui)` and `LINE_HEIGHT`. In a TUI
 pane, allow `TUI_SCROLLBAR_COLS` extra columns for NSH's scrollbar so
@@ -56,7 +59,7 @@ the grid stays the same width when scrollback appears.
   one explicit color. The default of 1 preserves the program's colors.
   The adjustment affects drawing only. Explicit foreground/background
   pairs and block graphics stay unchanged.
-- Canvas supports live `font_size` changes, Shift-click selection extension
+- Canvas supports live `font_size` and `font_family` changes, Shift-click selection extension
   and drag autoscroll. Command-click emits `OpenLink` for HTTP(S) URLs
   resolved from OSC 8 or visible text. The host decides whether to open them.
   The host can set `option_as_alt` reactively for either Option key on
