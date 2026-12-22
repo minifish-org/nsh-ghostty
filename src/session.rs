@@ -13,6 +13,7 @@ use ghostty_vt::{
         ClipboardLocation, ClipboardWritePolicy, ColorScheme, Mode, PointCoordinate, PointSpace,
     },
 };
+use nsh_core::element::Tokens;
 
 pub enum Effect {
     Reply(Vec<u8>),
@@ -35,7 +36,12 @@ pub fn rgb8(value: u32) -> RgbColor {
 }
 
 impl Session {
+    #[cfg(test)]
     pub fn new(tui: bool, clipboard: bool, dark: bool) -> Result<Self> {
+        Self::with_tokens(tui, clipboard, dark, &Tokens::default())
+    }
+
+    pub fn with_tokens(tui: bool, clipboard: bool, dark: bool, tokens: &Tokens) -> Result<Self> {
         let mut vt = Terminal::new(TerminalOptions::default())?;
         vt.set_scrollback_max_lines(Some(10_000))?;
         vt.set_clipboard_write_policy(if clipboard {
@@ -62,12 +68,21 @@ impl Session {
             search: None,
             vt,
         };
-        session.appearance(dark)?;
+        session.appearance(dark, tokens)?;
         Ok(session)
     }
 
-    pub fn appearance(&mut self, dark: bool) -> Result<Option<Vec<u8>>> {
+    pub fn appearance(&mut self, dark: bool, tokens: &Tokens) -> Result<Option<Vec<u8>>> {
+        let resolve = |name: &str, fallback: u32| {
+            tokens.color(name).map_or(fallback, |pair| {
+                let color = if dark { pair.dark } else { pair.light };
+                u32::from(color.to_rgb()) >> 8
+            })
+        };
         let (fg, bg) = crate::default_colors(dark);
+        let fg = resolve("terminal-foreground", fg);
+        let bg = resolve("terminal-background", bg);
+        let cursor = resolve("terminal-cursor", fg);
         let scheme = if dark {
             ColorScheme::Dark
         } else {
@@ -85,11 +100,14 @@ impl Session {
                 0x576881, 0xd82838, 0x138044, 0xaa6900, 0x1866df, 0x9d48c9, 0x008094, 0x111214,
             ]
         };
-        palette.0[..16].copy_from_slice(&ansi.map(rgb8));
+        for (index, fallback) in ansi.into_iter().enumerate() {
+            palette.0[index] = rgb8(resolve(&format!("terminal-ansi-{index}"), fallback));
+        }
+        // Change defaults only. OSC 4/10/11/12 overrides last until the program resets them.
         self.vt
             .set_default_fg_color(Some(rgb8(fg)))?
             .set_default_bg_color(Some(rgb8(bg)))?
-            .set_default_cursor_color(Some(rgb8(fg)))?
+            .set_default_cursor_color(Some(rgb8(cursor)))?
             .set_default_color_palette(Some(palette))?;
         self.vt.set_color_scheme(Some(scheme));
         self.screen.invalidate();

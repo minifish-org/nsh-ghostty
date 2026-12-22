@@ -344,7 +344,7 @@ fn switching_appearance_recolors_existing_ansi_cells_and_preserves_truecolor() {
         (false, [0x5f6068, 0x111214, 0x576881]),
         (true, [0xdce3ef, 0xffffff, 0x778499]),
     ] {
-        assert!(t.appearance(dark).unwrap().is_some());
+        assert!(t.appearance(dark, &Default::default()).unwrap().is_some());
         let (fg, bg) = crate::default_colors(dark);
         t.screen
             .read(&t.vt, |f| {
@@ -387,4 +387,43 @@ fn option_word_motion_respects_application_keyboard_mode() {
             .unwrap(),
         b"\x1b[1;3D"
     );
+}
+
+#[test]
+fn application_colors_survive_theme_changes_until_an_osc_reset() {
+    use crate::session::rgb8;
+    use nsh_core::prelude::{AdaptiveColor, Tokens};
+
+    let mut tokens = Tokens::default();
+    tokens.set_color(
+        "terminal-foreground",
+        AdaptiveColor::rgb(0x202122, 0xeeeeee),
+    );
+    tokens.set_color(
+        "terminal-background",
+        AdaptiveColor::rgb(0xfefdfc, 0x111111),
+    );
+    tokens.set_color("terminal-cursor", AdaptiveColor::rgb(0x804000, 0xffaa00));
+    for i in 0..16 {
+        tokens.set_color(
+            &format!("terminal-ansi-{i}"),
+            AdaptiveColor::rgb(0x112200 + i, 0xeeaa00 + i),
+        );
+    }
+    let mut t = Session::with_tokens(true, false, true, &tokens).unwrap();
+    assert_eq!(t.vt.cursor_color().unwrap(), Some(rgb8(0xffaa00)));
+    assert_eq!(t.vt.color_palette().unwrap().0[1], rgb8(0xeeaa01));
+    t.feed(b"\x1b]4;1;#123456\x07\x1b]10;#ccddff\x07\x1b]11;#102030\x07\x1b]12;#abba12\x07");
+    t.appearance(false, &tokens).unwrap();
+    assert_eq!(t.vt.fg_color().unwrap(), Some(rgb8(0xccddff)));
+    assert_eq!(t.vt.bg_color().unwrap(), Some(rgb8(0x102030)));
+    assert_eq!(t.vt.cursor_color().unwrap(), Some(rgb8(0xabba12)));
+    assert_eq!(t.vt.color_palette().unwrap().0[1], rgb8(0x123456));
+    t.feed(b"\x1b]104;1\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07");
+    assert_eq!(t.vt.fg_color().unwrap(), Some(rgb8(0x202122)));
+    assert_eq!(t.vt.bg_color().unwrap(), Some(rgb8(0xfefdfc)));
+    assert_eq!(t.vt.cursor_color().unwrap(), Some(rgb8(0x804000)));
+    for (i, color) in t.vt.color_palette().unwrap().0[..16].iter().enumerate() {
+        assert_eq!(*color, rgb8(0x112200 + i as u32));
+    }
 }

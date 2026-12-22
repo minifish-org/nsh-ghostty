@@ -15,6 +15,7 @@ mod session;
 #[cfg(test)]
 mod tests;
 mod tui;
+pub use tui::TuiPalette;
 
 use ghostty_vt::{
     error::Result,
@@ -35,7 +36,7 @@ pub const TUI_CELL_WIDTH: f32 = 8.;
 /// Include this extra column in the view width even on a fresh attachment.
 pub const TUI_SCROLLBAR_COLS: u16 = 1;
 
-/// Default text (also the cursor) and background as 24-bit sRGB values.
+/// Fallback text (also the cursor) and background without host terminal tokens.
 /// The display reported by a remote viewer must match the rendered palette.
 pub const fn default_colors(dark: bool) -> (u32, u32) {
     if dark {
@@ -339,7 +340,13 @@ pub fn GhosttyTerminal(
 ) -> impl IntoElement {
     let tui = props.tui.get_untracked();
     let initial_dark = dark();
-    let session = match Session::new(tui, props.clipboard_write.get_untracked(), initial_dark) {
+    let initial_tokens = tokens();
+    let session = match Session::with_tokens(
+        tui,
+        props.clipboard_write.get_untracked(),
+        initial_dark,
+        &initial_tokens,
+    ) {
         Ok(s) => s,
         Err(e) => {
             cx.emit(GhosttyTerminalEvent::Failure(e.to_string().into()));
@@ -367,17 +374,24 @@ pub fn GhosttyTerminal(
         touch: ios::Touch::new(),
     };
     cx.methods(GhosttyTerminalApi(widget));
-    let previous = stored(initial_dark);
+    let previous = stored((initial_dark, initial_tokens));
     effect(move || {
         let dark = dark();
-        if previous.replace(dark) != dark {
-            if let Some(Some(bytes)) = widget.run(|s| s.appearance(dark))
+        let theme = tokens();
+        let (was_dark, old) = previous.replace((dark, theme.clone()));
+        if was_dark != dark || !std::sync::Arc::ptr_eq(&old, &theme) {
+            if let Some(Some(bytes)) = widget.run(|s| s.appearance(dark, &theme))
+                && was_dark != dark
                 && !widget.external_reports
                 && !widget.read_only.get_untracked()
             {
                 cx.emit(GhosttyTerminalEvent::Reply(bytes));
             }
             widget.redraw();
+            // Invalidate NSH's cached lines without feeding terminal input.
+            if let Some(api) = widget.cell_api() {
+                api.write_bytes(&[]);
+            }
         }
     });
     match widget.cells {

@@ -34,16 +34,28 @@ the grid stays the same width when scrollback appears.
   accepts plain text for the system clipboard. The host decides whether
   to apply it. `Failure` reports a terminal error to the host.
 - Set `external_reports(true)` at mount if the host handles focus and
-  appearance. The host can use `FocusChanged`, `default_colors(dark)`
-  and the measured cell size for Core's out-of-band reports. This suppresses
-  duplicate in-band focus and theme notifications.
+  appearance. Use `FocusChanged`, the resolved palette and the measured cell
+  size for Core's out-of-band reports. This suppresses duplicate in-band
+  focus and theme notifications.
+- NSH root tokens `terminal-foreground`, `terminal-background`,
+  `terminal-cursor` and `terminal-ansi-0` through `terminal-ansi-15` set
+  adaptive defaults. Absent colors retain the binding palette
+  (`default_colors(dark)` for text and background). The cursor defaults to
+  the text color. Program overrides survive a theme change until their OSC
+  reset. Canvas uses NSH's `selection` token for selection and Find.
+- For one active terminal in a true-color NSH TUI, install `TuiPalette`
+  on the root registry and call `resolve` on the visible terminal cells
+  before flushing. NSH 0.10 maps text to named hues, so the binding
+  identifies foreground/background pairs through literal cell fills.
+  The table holds up to 65,535 pairs. Additional pairs use the current
+  defaults. Without this opt-in, NSH handles the host's color depth.
 - In `read_only` mode, input, replies and clipboard writes stay disabled.
   Layout events still describe the local grid. The host must follow the
   observed stream's dimensions and withhold resize requests.
-- Native views can set `minimum_contrast` for text with one default and
+- Canvas and true-color TUI views can set `minimum_contrast` for text with one default and
   one explicit color. The default of 1 preserves the program's colors.
   The adjustment affects drawing only. Explicit foreground/background
-  pairs, block graphics and the TUI stay unchanged.
+  pairs and block graphics stay unchanged.
 - Canvas supports live `font_size` changes, Shift-click selection extension
   and drag autoscroll. Command-click emits `OpenLink` for HTTP(S) URLs
   resolved from OSC 8 or visible text. The host decides whether to open them.

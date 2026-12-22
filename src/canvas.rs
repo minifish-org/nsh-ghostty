@@ -37,8 +37,12 @@ fn text_ink(run: &crate::screen::Run, colors: &Colors, minimum: f32) -> Hsla {
         return ink;
     }
     let paper = if s.inverse { fg() } else { bg() };
+    readable_ink(ink, paper, &run.text, minimum)
+}
+
+pub(crate) fn readable_ink(ink: Hsla, paper: Hsla, text: &str, minimum: f32) -> Hsla {
     if ink.contrast_ratio(paper) >= minimum
-        || run.text.chars().next().is_some_and(|c| {
+        || text.chars().next().is_some_and(|c| {
             matches!(c as u32,
             0x2500..=0x259f | 0x2800..=0x28ff | 0xe000..=0xf8ff |
             0x1cc00..=0x1cebf | 0x1fb00..=0x1fbff)
@@ -57,6 +61,7 @@ fn text_ink(run: &crate::screen::Run, colors: &Colors, minimum: f32) -> Hsla {
 
 struct Overlay {
     minimum_contrast: f32,
+    selection: Hsla,
     bounds: Bounds<Points>,
     focused: bool,
     blink: bool,
@@ -97,7 +102,7 @@ fn draw(frame: &Frame, cell: CellMetrics, overlay: Overlay) -> Painter {
             }
         }
         if let Some((a, b)) = line.selection {
-            p = p.fill_color(rgb(0x5794ef).opacity(0.43)).fill_rect(
+            p = p.fill_color(overlay.selection).fill_rect(
                 a as f32 * w,
                 y,
                 (b - a + 1) as f32 * w,
@@ -106,8 +111,11 @@ fn draw(frame: &Frame, cell: CellMetrics, overlay: Overlay) -> Painter {
         }
     }
     for m in &overlay.matches {
-        let tint = if m.current { 0xff912d } else { 0xffcb3a };
-        p = p.fill_color(rgb(tint).opacity(0.52));
+        p = p.fill_color(if m.current {
+            overlay.selection.alpha(0.30)
+        } else {
+            overlay.selection
+        });
         for row in m.start.y..=m.end.y {
             let left = if row == m.start.y {
                 m.start.x as f32 * w
@@ -233,6 +241,7 @@ pub fn view(w: Widget) -> impl IntoElement {
         w.run(|s| {
             let overlay = Overlay {
                 minimum_contrast: w.minimum_contrast.get(),
+                selection: nsh_core::element::color(nsh_base::theme().selection()),
                 bounds,
                 focused,
                 marked,
@@ -332,7 +341,7 @@ mod tests {
     fn contrast_protection_is_local_to_unpaired_text_colors() {
         let mut t = Session::new(false, true, true).unwrap();
         t.resize(60, 4, 8, 18).unwrap();
-        t.appearance(false).unwrap();
+        t.appearance(false, &Default::default()).unwrap();
         t.feed(
             concat!(
                 "\x1b[38;2;246;226;183mstatus█",

@@ -1,10 +1,14 @@
 //! NSH controls scrollback navigation, selection, text input and cell drawing.
 //! Only requests for rows above the live viewport need Ghostty grid access.
+mod palette;
+pub use palette::TuiPalette;
+
 use crate::{FONT_SIZE, LINE_HEIGHT, Widget, pointer::Pointer, screen::Frame};
 use ghostty_vt::{
     Error, Terminal,
     error::Result,
     mouse::{Action, Button},
+    render::Colors,
     screen::{CellContentTag, CellWide},
     style::{Style, StyleColor, Underline},
     terminal::{Mode, Point, PointCoordinate},
@@ -18,18 +22,21 @@ use nsh_core::{
     prelude::*,
 };
 
-fn color(value: StyleColor) -> Option<TerminalColor> {
-    match value {
-        StyleColor::None => None,
-        StyleColor::Palette(index) => Some(TerminalColor::Indexed(index.0)),
-        StyleColor::Rgb(c) => Some(TerminalColor::Rgb(c.r, c.g, c.b)),
-    }
+// NSH's Indexed(0..15) uses its built-in palette. Resolve through
+// Ghostty so history, live output and OSC overrides agree with Canvas.
+fn color(value: StyleColor, colors: &Colors) -> Option<TerminalColor> {
+    let c = match value {
+        StyleColor::None => return None,
+        StyleColor::Palette(index) => colors.palette[usize::from(index.0)],
+        StyleColor::Rgb(c) => c,
+    };
+    Some(TerminalColor::Rgb(c.r, c.g, c.b))
 }
 
-fn style(s: Style) -> TerminalStyle {
+fn style(s: Style, colors: &Colors) -> TerminalStyle {
     let mut result = TerminalStyle::default();
-    result.fg = color(s.fg_color);
-    result.bg = color(s.bg_color);
+    result.fg = color(s.fg_color, colors);
+    result.bg = color(s.bg_color, colors);
     result.bold = s.bold;
     result.dim = s.faint;
     result.italic = s.italic;
@@ -40,7 +47,7 @@ fn style(s: Style) -> TerminalStyle {
     result
 }
 
-fn history(vt: &Terminal, y: u32) -> Result<TerminalLine> {
+fn history(vt: &Terminal, y: u32, colors: &Colors) -> Result<TerminalLine> {
     let mut line = TerminalLine::default();
     let mut buffer = vec![' '; 16];
     for x in 0..vt.cols()? {
@@ -50,15 +57,17 @@ fn history(vt: &Terminal, y: u32) -> Result<TerminalLine> {
             continue;
         }
         let mut attr = if cell.has_styling()? {
-            style(grid.style()?)
+            style(grid.style()?, colors)
         } else {
             TerminalStyle::default()
         };
         match cell.content_tag()? {
             CellContentTag::BgColorPalette => {
-                attr.bg = Some(TerminalColor::Indexed(cell.bg_color_palette()?.0))
+                attr.bg = color(StyleColor::Palette(cell.bg_color_palette()?), colors)
             }
-            CellContentTag::BgColorRgb => attr.bg = color(StyleColor::Rgb(cell.bg_color_rgb()?)),
+            CellContentTag::BgColorRgb => {
+                attr.bg = color(StyleColor::Rgb(cell.bg_color_rgb()?), colors)
+            }
             _ => {}
         }
         if line.runs.last().is_none_or(|r| r.style != attr) {
@@ -93,7 +102,7 @@ fn line_at(term: &Terminal, frame: &Frame, index: usize) -> Result<TerminalLine>
         if index >= term.scrollback_rows()? {
             return Ok(TerminalLine::default());
         }
-        return history(term, index as u32);
+        return history(term, index as u32, &frame.colors);
     }
     let mut line = TerminalLine::default();
     let mut col = 0;
@@ -105,8 +114,10 @@ fn line_at(term: &Terminal, frame: &Frame, index: usize) -> Result<TerminalLine>
                     TerminalStyle::default(),
                 ));
             }
-            line.runs
-                .push(TerminalRun::new(&span.text, style(span.style)));
+            line.runs.push(TerminalRun::new(
+                &span.text,
+                style(span.style, &frame.colors),
+            ));
             col = span.col + span.width;
         }
     }
@@ -119,6 +130,7 @@ fn line_at(term: &Terminal, frame: &Frame, index: usize) -> Result<TerminalLine>
 struct Cells {
     widget: Widget,
     scrollback: usize,
+    palette: Option<TuiPalette>,
 }
 
 impl Cells {
@@ -148,8 +160,12 @@ impl TerminalEmulator for Cells {
     fn line_count(&self) -> usize {
         self.widget
             .run(|s| {
-                s.screen
-                    .read(&s.vt, |f| f.history.min(self.scrollback) + f.lines.len())
+                s.screen.read(&s.vt, |f| {
+                    if let Some(palette) = &self.palette {
+                        palette.update(&f.colors);
+                    }
+                    f.history.min(self.scrollback) + f.lines.len()
+                })
             })
             .unwrap_or_default()
     }
@@ -158,7 +174,15 @@ impl TerminalEmulator for Cells {
             .run(|s| {
                 s.screen.read(&s.vt, |f| {
                     let offset = f.history.saturating_sub(self.scrollback);
-                    line_at(&s.vt, f, index + offset)
+                    let mut line = line_at(&s.vt, f, index + offset)?;
+                    if let Some(palette) = &self.palette {
+                        palette.apply(
+                            &mut line,
+                            &f.colors,
+                            self.widget.minimum_contrast.get_untracked(),
+                        );
+                    }
+                    Ok(line)
                 })?
             })
             .unwrap_or_default()
@@ -187,8 +211,13 @@ impl TerminalEmulator for Cells {
 
 pub fn view(widget: Widget, cells: ComponentRef<nsh_base::Terminal>) -> impl IntoElement {
     provide_context(TerminalEmulatorFactory::new(move |_, scrollback| {
-        Box::new(Cells { widget, scrollback })
+        Box::new(Cells {
+            widget,
+            scrollback,
+            palette: TuiPalette::current(),
+        })
     }));
+    let literal = TuiPalette::current().is_some();
     let report = move |event: &ResponderEvent, action| {
         widget.mouse(event.location, action, Some(Button::Left), event.modifiers)
     };
@@ -200,6 +229,17 @@ pub fn view(widget: Widget, cells: ComponentRef<nsh_base::Terminal>) -> impl Int
         .child(
             nsh_base::terminal()
                 .component_ref(&cells)
+                .cursor_style(move |s| {
+                    s.bg(move || {
+                        if literal {
+                            return TuiPalette::cursor();
+                        }
+                        tokens()
+                            .color("terminal-cursor")
+                            .unwrap_or(nsh_base::theme().foreground)
+                            .opacity(0.6)
+                    })
+                })
                 .font_family("monospace")
                 .font_size(px(FONT_SIZE))
                 .line_height(px(LINE_HEIGHT))
@@ -264,13 +304,16 @@ mod tests {
     fn history_and_visible_rows_share_cell_coordinates() {
         let mut s = Session::new(true, false, true).unwrap();
         s.resize(20, 2, 8, 18).unwrap();
-        s.feed("甲 👋\r\n\x1b[31mb\x1b[5Gx\r\nend".as_bytes());
+        s.feed("\x1b[31m甲 👋\r\nb\x1b[5Gx\r\nend\x1b]4;1;#123456\x07".as_bytes());
         s.screen
             .read(&s.vt, |f| {
-                assert_eq!(line_at(&s.vt, f, 0).unwrap().text(), "甲 👋");
+                let history = line_at(&s.vt, f, 0).unwrap();
+                assert_eq!(history.text(), "甲 👋");
                 let middle = line_at(&s.vt, f, 1).unwrap();
                 assert_eq!(middle.text(), "b   x");
-                assert_eq!(middle.runs[0].style.fg, Some(TerminalColor::Indexed(1)));
+                let red = Some(TerminalColor::Rgb(0x12, 0x34, 0x56));
+                assert_eq!(history.runs[0].style.fg, red);
+                assert_eq!(middle.runs[0].style.fg, red);
                 assert_eq!(line_at(&s.vt, f, 2).unwrap().text(), "end");
             })
             .unwrap();

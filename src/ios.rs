@@ -287,7 +287,7 @@ impl Widget {
                 ),
             )
         });
-        let tint = AdaptiveColor::rgb(0x007aff, 0x409cff);
+        let tint = || nsh_base::theme().primary;
         view()
             .absolute()
             .w(px(32.))
