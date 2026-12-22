@@ -216,6 +216,9 @@ pub fn view(widget: Widget, cells: ComponentRef<nsh_base::Terminal>) -> impl Int
                     .inset_0()
                     .on_wheel(move |event: &WheelEvent| pointer.wheel(event))
                     .claim_touches(TouchClaim::on_start())
+                    // A whole drag can arrive before NSH paints the responder
+                    // grant. Keep parent scroll views from cancelling it then.
+                    .pan_activation(Default::default())
                     .on_responder_grant(move |event: &ResponderEvent| {
                         if let Some(api) = widget.cell_api() {
                             api.focus();
