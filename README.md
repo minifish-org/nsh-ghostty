@@ -71,19 +71,19 @@ the grid stays the same width when scrollback appears.
 The [component test](tests/widget.rs) exercises the public interface on
 both paths without starting a shell or connecting to a server.
 
-For changes to terminal behavior, use the relevant
-[Herdrlet agent checks](https://github.com/minifish-org/herdrlet/blob/main/docs/agent-checks.md)
-against this checkout. The disposable Mac workflow runs on demand.
+For changes visible in Herdrlet, run the relevant
+[client checks](https://github.com/minifish-org/herdrlet/blob/main/docs/agent-checks.md)
+once in Herdrlet, against this checkout or the matching Git pin.
 
 ## Build and test
 
 Use rustup with the checked-in Rust 1.97.0 toolchain. On Apple Silicon
 install the Xcode command line tools. On Linux install a C toolchain,
 `pkg-config` and Zig 0.17.0. The first build needs access to Ghostty's
-build inputs.
+build inputs. Run these binding checks once, locally or with **Actions →
+Terminal binding → Run workflow**. The workflow only checks this crate.
 
 ```sh
-cargo build --locked
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
