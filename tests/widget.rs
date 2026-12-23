@@ -22,6 +22,10 @@ fn Fixture(props: FixtureProps) -> impl IntoElement {
     let focus = signal(String::new());
     let grid = signal(String::new());
     let wide = signal(false);
+    let height = signal(435.);
+    nsh_core::element::on_host_event("height", move |data| {
+        height.set(data.as_f64().unwrap() as f32);
+    });
     // Independent of test clicks so output can arrive with the button held.
     nsh_core::element::on_host_event("output", move |data| {
         let api = terminal.api::<GhosttyTerminalApi>().unwrap();
@@ -49,7 +53,7 @@ fn Fixture(props: FixtureProps) -> impl IntoElement {
                 .external_reports(true)
                 .component_ref(&terminal)
                 .w(move || px(cw * (extra + if wide.get() { 91.3 } else { 80.3 })))
-                .h(px(435.))
+                .h(move || px(height.get()))
                 .clipboard_write(true)
                 .on_focus_changed(move |has_focus: &bool| {
                     focus.update(|log| log.push(if *has_focus { '+' } else { '-' }));
@@ -566,4 +570,117 @@ fn option_as_alt_applies_to_characters_and_arrows_only_when_enabled() {
         };
         assert!(app.shows(expected), "{:?}", app.screen().texts());
     }
+}
+
+fn frames(app: &Headless) -> Vec<nsh_core::NodeId> {
+    app.screen()
+        .layout_nodes()
+        .into_iter()
+        .filter(|node| node.kind == nsh_core::ViewKind::Image)
+        .map(|node| node.id)
+        .collect()
+}
+
+fn resize_over_picture(during_redraw: bool) -> Headless {
+    let mut app = mount(false);
+    let picture = concat!(
+        "\x1b[?1049h\x1b[?25l\x1b[H",
+        "\x1b_Ga=T,z=-1,i=42,f=24,s=1,v=1,c=80,r=23,C=1;/wAA\x1b\\",
+        "\x1b[24;80H"
+    );
+    app.send_host_event("output", picture.into()).unwrap();
+    app.run_for(Duration::from_millis(20)).unwrap();
+    let initial = frames(&app);
+    assert_eq!(initial.len(), 1);
+    loaded(&mut app, initial[0]);
+    if during_redraw {
+        app.send_host_event("output", "\x1b[?2026h\x1b[2J".into())
+            .unwrap();
+    }
+    app.send_host_event("height", 363.into()).unwrap();
+    app.run_for(Duration::from_millis(100)).unwrap();
+    assert!(app.shows("grid 80x24 80x20"));
+    assert_eq!(frames(&app), initial);
+    app
+}
+
+#[test]
+fn canvas_bridges_a_resize_but_expires_an_evicted_picture() {
+    let mut app = resize_over_picture(false);
+    app.run_for(Duration::from_millis(250)).unwrap();
+    assert!(frames(&app).is_empty());
+}
+
+#[test]
+fn canvas_accepts_a_synchronized_clear_immediately_after_resize() {
+    let mut app = resize_over_picture(false);
+    app.send_host_event("output", "\x1b[?2026h\x1b[2J".into())
+        .unwrap();
+    app.run_for(Duration::from_millis(20)).unwrap();
+    assert_eq!(frames(&app).len(), 1);
+    app.send_host_event("output", "\x1b[?2026l".into()).unwrap();
+    app.run_for(Duration::from_millis(20)).unwrap();
+    assert!(frames(&app).is_empty());
+}
+
+#[test]
+fn canvas_resize_in_the_middle_of_a_redraw_does_not_expose_the_erase() {
+    let mut app = resize_over_picture(true);
+    let first = frames(&app)[0];
+    let rest = concat!(
+        "\x1b[H\x1b_Ga=T,z=-1,i=42,f=24,s=1,v=1,c=80,r=19,C=1;AP8A\x1b\\",
+        "\x1b[?2026l"
+    );
+    app.send_host_event("output", rest.into()).unwrap();
+    app.run_for(Duration::from_millis(20)).unwrap();
+    let [front, back] = frames(&app)[..] else {
+        panic!("expected the old picture and its replacement")
+    };
+    assert_eq!(front, first);
+    loaded(&mut app, back);
+    assert_eq!(frames(&app), [back]);
+}
+
+fn loaded(app: &mut Headless, id: nsh_core::NodeId) {
+    app.engine().control().dispatch_event(
+        id,
+        EventKind::Load,
+        EventPayload::Image(size(DevicePixels(1), DevicePixels(1))),
+    );
+    app.run_for(Duration::from_millis(20)).unwrap();
+}
+
+#[test]
+fn canvas_keeps_the_loaded_image_until_the_replacement_is_ready() {
+    let mut app = mount(false);
+    let send = |app: &mut Headless, data: &str| {
+        let command = format!(
+            "\x1b[?2026h\x1b[H\x1b_Ga=T,z=-1,i=42,f=24,s=1,v=1,c=3,r=2,C=1;{data}\x1b\\\x1b[?2026l"
+        );
+        app.send_host_event("output", command.into()).unwrap();
+        app.run_for(Duration::from_millis(20)).unwrap();
+    };
+    send(&mut app, "/wAA");
+    let [red] = frames(&app)[..] else {
+        panic!("missing first frame")
+    };
+    loaded(&mut app, red);
+    send(&mut app, "AP8A");
+    let [front, green] = frames(&app)[..] else {
+        panic!("expected a pending replacement")
+    };
+    assert_eq!(front, red);
+    // A slow loader must not build an unbounded queue.
+    send(&mut app, "AAD/");
+    let [front, blue] = frames(&app)[..] else {
+        panic!("expected two frames")
+    };
+    assert_eq!(front, red);
+    assert_ne!(green, blue);
+    loaded(&mut app, blue);
+    assert_eq!(frames(&app), [blue]);
+    app.send_host_event("output", "\x1b_Ga=d,d=A\x1b\\".into())
+        .unwrap();
+    app.run_for(Duration::from_millis(20)).unwrap();
+    assert!(frames(&app).is_empty());
 }

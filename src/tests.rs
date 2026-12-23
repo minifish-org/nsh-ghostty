@@ -2,7 +2,7 @@ use super::session::{Effect, Session};
 use ghostty_vt::{style::StyleColor, terminal::Mode};
 
 fn session() -> Session {
-    let mut t = Session::new(false, true, true).unwrap();
+    let mut t = Session::new(true, true).unwrap();
     t.resize(38, 6, 8, 18).unwrap();
     t
 }
@@ -133,16 +133,14 @@ fn text_style_cell_positions_and_alt_screen() {
 
 #[test]
 fn separate_replies_and_clipboard_in_stream_order() {
-    for tui in [false, true] {
-        let mut t = Session::new(tui, true, true).unwrap();
-        assert!(t.feed(b"ab\x1b]52;c;5L").is_empty());
-        let events = t.feed(b"it\x07\x1b[6n");
-        assert!(
-            matches!(&events[..], [Effect::Clipboard(s),Effect::Reply(b)] if s=="中" && b==b"\x1b[1;3R")
-        );
-        let mut denied = Session::new(tui, false, true).unwrap();
-        assert!(denied.feed(b"\x1b]52;c;5Lit\x07\x1b]52;c;?\x07").is_empty());
-    }
+    let mut t = Session::new(true, true).unwrap();
+    assert!(t.feed(b"ab\x1b]52;c;5L").is_empty());
+    let events = t.feed(b"it\x07\x1b[6n");
+    assert!(
+        matches!(&events[..], [Effect::Clipboard(s),Effect::Reply(b)] if s=="中" && b==b"\x1b[1;3R")
+    );
+    let mut denied = Session::new(false, true).unwrap();
+    assert!(denied.feed(b"\x1b]52;c;5Lit\x07\x1b]52;c;?\x07").is_empty());
 }
 
 #[test]
@@ -462,7 +460,7 @@ fn application_colors_survive_theme_changes_until_an_osc_reset() {
             AdaptiveColor::rgb(0x112200 + i, 0xeeaa00 + i),
         );
     }
-    let mut t = Session::with_tokens(true, false, true, &tokens).unwrap();
+    let mut t = Session::with_tokens(false, true, &tokens).unwrap();
     assert_eq!(t.vt.cursor_color().unwrap(), Some(rgb8(0xffaa00)));
     assert_eq!(t.vt.color_palette().unwrap().0[1], rgb8(0xeeaa01));
     t.feed(b"\x1b]4;1;#123456\x07\x1b]10;#ccddff\x07\x1b]11;#102030\x07\x1b]12;#abba12\x07");

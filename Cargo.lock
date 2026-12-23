@@ -1568,7 +1568,6 @@ dependencies = [
  "nsh-core",
  "nsh-engine",
  "nsh-testing",
- "png",
 ]
 
 [[package]]

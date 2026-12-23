@@ -1,4 +1,6 @@
 //! Bind the viewport to NSH Canvas. NSH owns font shaping, drawing and input.
+mod images;
+
 use ghostty_vt::{
     render::{Colors, CursorVisualStyle, ImageLayer},
     style::{RgbColor, StyleColor, Underline},
@@ -70,22 +72,17 @@ struct Overlay {
     scroll: Scrollbar,
 }
 
-fn draw(frame: &Frame, cell: CellMetrics, family: &str, overlay: Overlay) -> Painter {
-    let CellMetrics {
-        width: w,
-        height: h,
-        font_size,
-    } = cell;
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Background,
+    Text,
+    Cursor,
+}
+
+fn backgrounds(mut p: Painter, frame: &Frame, cell: CellMetrics, overlay: &Overlay) -> Painter {
     let colors = &frame.colors;
-    let bg = color(colors.background);
-    let fg = color(colors.foreground);
+    let (w, h) = (cell.width, cell.height);
     let width = overlay.bounds.size.width.0;
-    let height = overlay.bounds.size.height.0;
-    let mut p = Painter::new()
-        .text_baseline(CanvasTextBaseline::Middle)
-        .fill_color(bg)
-        .fill_rect(0., 0., width, height);
-    p = frame.images.paint(p, ImageLayer::BelowBackground, w, h);
     for (row, line) in frame.lines.iter().enumerate() {
         let y = row as f32 * h;
         for run in &line.runs {
@@ -130,9 +127,18 @@ fn draw(frame: &Frame, cell: CellMetrics, family: &str, overlay: Overlay) -> Pai
             p = p.fill_rect(left, row as f32 * h, right - left, h);
         }
     }
-    p = frame.images.paint(p, ImageLayer::BelowText, w, h);
-    let fonts = ["", "bold ", "italic ", "italic bold "]
-        .map(|prefix| canvas_font(prefix, font_size, family));
+    p
+}
+
+fn glyphs(
+    mut p: Painter,
+    frame: &Frame,
+    cell: CellMetrics,
+    fonts: &[String; 4],
+    minimum: f32,
+) -> Painter {
+    let colors = &frame.colors;
+    let (w, h) = (cell.width, cell.height);
     let mut font = None;
     let mut fill = None;
     for (row, line) in frame.lines.iter().enumerate() {
@@ -147,7 +153,7 @@ fn draw(frame: &Frame, cell: CellMetrics, family: &str, overlay: Overlay) -> Pai
                 font = Some(idx);
                 p = p.font(&fonts[idx]);
             }
-            let mut ink = text_ink(run, colors, overlay.minimum_contrast);
+            let mut ink = text_ink(run, colors, minimum);
             if s.faint {
                 ink = ink.opacity(0.6);
             }
@@ -169,7 +175,39 @@ fn draw(frame: &Frame, cell: CellMetrics, family: &str, overlay: Overlay) -> Pai
             }
         }
     }
-    p = frame.images.paint(p, ImageLayer::AboveText, w, h);
+    p
+}
+
+fn draw(frame: &Frame, cell: CellMetrics, family: &str, overlay: Overlay, pass: Pass) -> Painter {
+    let CellMetrics {
+        width: w,
+        height: h,
+        font_size,
+    } = cell;
+    let colors = &frame.colors;
+    let bg = color(colors.background);
+    let fg = color(colors.foreground);
+    let width = overlay.bounds.size.width.0;
+    let height = overlay.bounds.size.height.0;
+    let mut p = Painter::new().text_baseline(CanvasTextBaseline::Middle);
+    let single = frame.images.visible.is_empty();
+    if single {
+        p = p.fill_color(bg).fill_rect(0., 0., width, height);
+    }
+    if single || pass == Pass::Background {
+        p = backgrounds(p, frame, cell, &overlay);
+        if !single {
+            return p;
+        }
+    }
+    let fonts = ["", "bold ", "italic ", "italic bold "]
+        .map(|prefix| canvas_font(prefix, font_size, family));
+    if pass == Pass::Text {
+        p = glyphs(p, frame, cell, &fonts, overlay.minimum_contrast);
+        if !single {
+            return p;
+        }
+    }
     let cursor = frame.cursor;
     if let Some(pos) = cursor.viewport {
         let x = pos.x as f32 * w;
@@ -221,6 +259,7 @@ pub fn view(w: Widget) -> impl IntoElement {
     let pointer = Pointer::new(w);
     let extent = signal(Bounds::<Points>::default());
     let resize_timer: Stored<Option<Spawned<()>>> = stored(None);
+    let image_timer: Stored<Option<Spawned<()>>> = stored(None);
     let blink = signal(true);
     set_interval(Duration::from_millis(530), move || {
         if w.focused.get_untracked()
@@ -232,32 +271,47 @@ pub fn view(w: Widget) -> impl IntoElement {
             blink.update(|b| *b = !*b);
         }
     });
-    let layer = canvas(move || {
+    let paper = computed(move || {
         w.revision.get();
-        let focused = w.focused.get();
-        let marked = w.composition.get();
-        let bounds = extent.get();
-        let blink = blink.get();
         w.run(|s| {
-            let overlay = Overlay {
-                minimum_contrast: w.minimum_contrast.get(),
-                selection: nsh_core::element::color(nsh_base::theme().selection()),
-                bounds,
-                focused,
-                marked,
-                blink,
-                matches: s.highlights()?,
-                scroll: s.vt.scrollbar()?,
-            };
             s.screen.read(&s.vt, |f| {
-                draw(f, w.metrics.get(), &w.font_family.get(), overlay)
+                (!f.images.visible.is_empty()).then(|| color(f.colors.background))
             })
         })
-        .unwrap_or_default()
-    })
-    .absolute()
-    .inset_0()
-    .pointer_events(PointerEvents::None);
+        .flatten()
+    });
+    let layer = move |pass| {
+        canvas(move || {
+            w.revision.get();
+            let focused = w.focused.get();
+            let marked = w.composition.get();
+            let bounds = extent.get();
+            let blink = blink.get();
+            w.run(|s| {
+                let overlay = Overlay {
+                    minimum_contrast: w.minimum_contrast.get(),
+                    selection: nsh_core::element::color(nsh_base::theme().selection()),
+                    bounds,
+                    focused,
+                    marked,
+                    blink,
+                    matches: if pass == Pass::Cursor {
+                        Vec::new()
+                    } else {
+                        s.highlights()?
+                    },
+                    scroll: s.vt.scrollbar()?,
+                };
+                s.screen.read(&s.vt, |f| {
+                    draw(f, w.metrics.get(), &w.font_family.get(), overlay, pass)
+                })
+            })
+            .unwrap_or_default()
+        })
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::None)
+    };
     // A zoom or a display change can alter cell metrics even when the
     // layout engine assigns the same outer bounds.
     effect(move || {
@@ -277,6 +331,7 @@ pub fn view(w: Widget) -> impl IntoElement {
             Some(old) if old != (cols, rows) => {
                 resize_timer.replace(Some(set_timeout(Duration::from_millis(60), move || {
                     resize_timer.replace(None);
+                    images::hold_during_resize(w, image_timer);
                     w.resize(cols, rows);
                 })));
             }
@@ -327,7 +382,33 @@ pub fn view(w: Widget) -> impl IntoElement {
         })
         .on_context_menu(move |e: &ContextMenuEvent| pointer.menu(e))
         .on_touch(move |e: &nsh_core::TouchEvent| pointer.touch(e))
-        .child(layer)
+        // Text-only terminals still use a single canvas. Split at the
+        // Kitty layer boundaries only while pictures are visible.
+        .child(when(
+            move || paper.get().is_some(),
+            move || {
+                nsh_core::element::view()
+                    .absolute()
+                    .inset_0()
+                    .pointer_events(PointerEvents::None)
+                    .bg(move || paper.get().unwrap_or_default())
+                    .child(images::layer(w, ImageLayer::BelowBackground))
+                    .child(layer(Pass::Background))
+                    .child(images::layer(w, ImageLayer::BelowText))
+            },
+        ))
+        .child(layer(Pass::Text))
+        .child(when(
+            move || paper.get().is_some(),
+            move || {
+                nsh_core::element::view()
+                    .absolute()
+                    .inset_0()
+                    .pointer_events(PointerEvents::None)
+                    .child(images::layer(w, ImageLayer::AboveText))
+                    .child(layer(Pass::Cursor))
+            },
+        ))
         .child(when(move || !w.read_only.get(), move || input::sink(w)));
     #[cfg(target_os = "ios")]
     let pane = crate::ios::decorate(w, pane);
@@ -341,7 +422,7 @@ mod tests {
 
     #[test]
     fn contrast_protection_is_local_to_unpaired_text_colors() {
-        let mut t = Session::new(false, true, true).unwrap();
+        let mut t = Session::new(true, true).unwrap();
         t.resize(60, 4, 8, 18).unwrap();
         t.appearance(false, &Default::default()).unwrap();
         t.feed(

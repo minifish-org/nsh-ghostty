@@ -96,6 +96,7 @@ impl Line {
 
 pub struct Frame {
     pub lines: Vec<Line>,
+    pub cols: u16,
     pub cursor: Cursor,
     pub colors: Colors,
     pub history: usize,
@@ -116,6 +117,7 @@ impl Display {
         let snapshot = self.state.update(vt)?;
         let frame = &mut self.frame;
         // A clean grid still allows a new cursor position, style or visibility.
+        frame.cols = snapshot.cols()?;
         frame.cursor = snapshot.cursor()?;
         frame.colors = snapshot.colors()?;
         frame.history = vt.scrollback_rows()?;
@@ -148,6 +150,7 @@ impl Screen {
         let initial = state.update(vt)?;
         let frame = Frame {
             lines: Vec::new(),
+            cols: 0,
             cursor: initial.cursor()?,
             colors: initial.colors()?,
             history: 0,
@@ -170,6 +173,10 @@ impl Screen {
                 if let Err(e) = d.capture(term) {
                     d.failed = Some(e);
                 }
+                // A resize itself ends a hold, possibly between an erase
+                // and the replacement image. Only the next hold starts a
+                // fresh frame whose eventual clear should be visible.
+                d.frame.images.resizing = false;
             }
         })));
         Ok(Self(display))
@@ -177,6 +184,16 @@ impl Screen {
 
     pub fn invalidate(&self) {
         self.0.borrow_mut().pending = true;
+    }
+
+    pub fn begin_image_resize(&self) -> bool {
+        let images = &mut self.0.borrow_mut().frame.images;
+        images.resizing = !images.visible.is_empty();
+        images.resizing
+    }
+
+    pub fn end_image_resize(&self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().frame.images.resizing)
     }
 
     pub fn read<T>(&self, vt: &Terminal, f: impl FnOnce(&Frame) -> T) -> Result<T> {

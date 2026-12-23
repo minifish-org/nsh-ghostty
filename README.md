@@ -29,8 +29,13 @@ the grid stays the same width when scrollback appears.
   paste. When the program requests mouse reports, the TUI forwards wheel
   events through Ghostty. NSH 0.10.0 dispatches `on_wheel` in the TUI.
   Without mouse reporting, NSH handles normal scrollback.
-  The TUI does not display Kitty graphics or implement the full Kitty
-  keyboard protocol.
+  Full Kitty keyboard reporting is unavailable in the TUI.
+- Ghostty decodes live inline Kitty images. File and shared-memory
+  transfers stay disabled. Native views place RGBA buffers between Canvas
+  layers and keep the displayed image until its replacement loads. The
+  TUI samples the visible image into colored half-blocks behind or above
+  text according to the placement. It needs no graphics protocol in the
+  outer terminal. True color gives the closest match.
 - `Input` carries user bytes. `Reply` carries automatic terminal responses.
   Keep them separate when forwarding them to Core. `Resize` reports the
   initial grid and subsequent changes. `ClipboardWrite` is opt-in and
@@ -51,7 +56,9 @@ the grid stays the same width when scrollback appears.
   before flushing. NSH 0.10 maps text to named hues, so the binding
   identifies foreground/background pairs through literal cell fills.
   The table holds up to 65,535 pairs. Additional pairs use the current
-  defaults. Without this opt-in, NSH handles the host's color depth.
+  defaults. Live image rows reuse a separate set of fills so animations
+  do not consume the scrollback palette. Without this opt-in, NSH handles
+  the host's color depth.
 - In `read_only` mode, input, replies and clipboard writes stay disabled.
   Layout events still describe the local grid. The host must follow the
   observed stream's dimensions and withhold resize requests.

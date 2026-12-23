@@ -362,7 +362,6 @@ pub fn GhosttyTerminal(
     let initial_dark = dark();
     let initial_tokens = tokens();
     let session = match Session::with_tokens(
-        tui,
         props.clipboard_write.get_untracked(),
         initial_dark,
         &initial_tokens,

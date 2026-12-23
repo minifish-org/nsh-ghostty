@@ -1,5 +1,6 @@
 //! NSH controls scrollback navigation, selection, text input and cell drawing.
 //! Only requests for rows above the live viewport need Ghostty grid access.
+mod images;
 mod palette;
 pub use palette::TuiPalette;
 
@@ -173,13 +174,24 @@ impl TerminalEmulator for Cells {
         self.widget
             .run(|s| {
                 s.screen.read(&s.vt, |f| {
-                    let offset = f.history.saturating_sub(self.scrollback);
-                    let mut line = line_at(&s.vt, f, index + offset)?;
+                    let index = index + f.history.saturating_sub(self.scrollback);
+                    let image = index
+                        .checked_sub(f.history)
+                        .filter(|&row| row < f.lines.len() && !f.images.visible.is_empty())
+                        .and_then(|row| {
+                            images::line(f, row, self.widget.pixel_cell.get())
+                                .map(|line| (line, Some(row * usize::from(f.cols))))
+                        });
+                    let (mut line, image_row) = match image {
+                        Some(image) => image,
+                        None => (line_at(&s.vt, f, index)?, None),
+                    };
                     if let Some(palette) = &self.palette {
                         palette.apply(
                             &mut line,
                             &f.colors,
                             self.widget.minimum_contrast.get_untracked(),
+                            image_row,
                         );
                     }
                     Ok(line)
@@ -279,7 +291,7 @@ mod tests {
 
     #[test]
     fn clearing_history_during_a_split_redraw_keeps_the_held_screen_readable() {
-        let mut s = Session::new(true, false, true).unwrap();
+        let mut s = Session::new(false, true).unwrap();
         s.resize(20, 2, 8, 18).unwrap();
         s.feed(b"1\r\n2\r\n3\r\nheld\r\nlast\x1b[?2026h\x1b[2J\x1b[H\x1b[3Jnew");
         s.screen
@@ -302,7 +314,7 @@ mod tests {
 
     #[test]
     fn history_and_visible_rows_share_cell_coordinates() {
-        let mut s = Session::new(true, false, true).unwrap();
+        let mut s = Session::new(false, true).unwrap();
         s.resize(20, 2, 8, 18).unwrap();
         s.feed("\x1b[31m甲 👋\r\nb\x1b[5Gx\r\nend\x1b]4;1;#123456\x07".as_bytes());
         s.screen

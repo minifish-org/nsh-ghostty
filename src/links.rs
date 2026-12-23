@@ -48,7 +48,7 @@ impl Session {
 
 #[test]
 fn explicit_targets_win_and_plain_links_survive_wrap_without_mutating_selection() {
-    let mut s = Session::new(false, false, false).unwrap();
+    let mut s = Session::new(false, false).unwrap();
     s.resize(19, 8, 8, 18).unwrap();
     s.feed(b"\x1b]8;;https://example.org/hidden\x1b\\docs\x1b]8;;\x1b\\\r\n");
     s.feed(b"(https://example.org/a?b=1&c=2).\r\n");

@@ -26,6 +26,7 @@ struct Pairs {
     defaults: Pair,
     cursor: Rgb,
     colors: Vec<Pair>,
+    images: Vec<Pair>,
     indices: HashMap<Pair, u16>,
 }
 
@@ -53,9 +54,15 @@ impl TuiPalette {
         rgb(u32::from_be_bytes([0, r, g, b])).into()
     }
 
-    pub(super) fn apply(&self, line: &mut TerminalLine, colors: &Colors, minimum: f32) {
+    pub(super) fn apply(
+        &self,
+        line: &mut TerminalLine,
+        colors: &Colors,
+        minimum: f32,
+        image_row: Option<usize>,
+    ) {
         let mut pairs = self.0.write().unwrap_or_else(|err| err.into_inner());
-        for run in &mut line.runs {
+        for (i, run) in line.runs.iter_mut().enumerate() {
             let style = &mut run.style;
             if style.fg.is_none() && style.bg.is_none() && !style.inverse {
                 continue;
@@ -77,13 +84,12 @@ impl TuiPalette {
                 let [r, g, b, _] = u32::from(adjusted.to_rgb()).to_be_bytes();
                 ink = [r, g, b];
             }
-            let Some(index) = pairs.index((ink, paper)) else {
+            let Some([r, g, b]) = pairs.fill((ink, paper), image_row.map(|base| base + i)) else {
                 style.fg = None;
                 style.bg = None;
                 style.inverse = false;
                 continue;
             };
-            let [r, g, b] = swatch(index);
             style.bg = Some(TerminalColor::Rgb(r, g, b));
             style.inverse = false;
         }
@@ -100,7 +106,10 @@ impl TuiPalette {
                 .get(usize::from(i))
                 .copied()
                 .unwrap_or(pairs.defaults),
-            None => pairs.defaults,
+            None => color
+                .and_then(|[r, g, b]| index([g, r, b]))
+                .and_then(|n| pairs.images.get(usize::from(n)).copied())
+                .unwrap_or(pairs.defaults),
         }
     }
 }
@@ -126,6 +135,21 @@ fn index([r, g, b]: Rgb) -> Option<u16> {
 }
 
 impl Pairs {
+    fn fill(&mut self, pair: Pair, live: Option<usize>) -> Option<Rgb> {
+        // Swap red and green for live graphics rows. These fills are
+        // disjoint from the permanent text palette and are reused by
+        // position, so animation cannot exhaust scrollback colors.
+        if let Some(pos) = live {
+            let [g, r, b] = swatch(u16::try_from(pos).ok()?);
+            if self.images.len() <= pos {
+                self.images.resize(pos + 1, Pair::default());
+            }
+            self.images[pos] = pair;
+            return Some([r, g, b]);
+        }
+        self.index(pair).map(swatch)
+    }
+
     fn index(&mut self, pair: Pair) -> Option<u16> {
         if let Some(index) = self.indices.get(&pair) {
             return Some(*index);
@@ -145,6 +169,28 @@ impl Pairs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_live_image_colors_leaves_text_and_cursor_indices_alone() {
+        let palette = TuiPalette::default();
+        let text = ([7; 3], [5; 3]);
+        let first = ([3; 3], [2; 3]);
+        let last = ([1; 3], [0; 3]);
+        let (fixed, live) = {
+            let mut pairs = palette.0.write().unwrap();
+            let fixed = pairs.fill(text, None);
+            let live = pairs.fill(first, Some(0));
+            assert_eq!(pairs.fill(last, Some(0)), live);
+            assert_eq!(pairs.images.len(), 1);
+            assert_eq!(pairs.colors.len(), 1);
+            assert!(pairs.fill(last, Some(65536)).is_none());
+            (fixed, live)
+        };
+        let resolve = palette.resolve();
+        assert_eq!(resolve(fixed), text);
+        assert_eq!(resolve(live), last);
+        assert_eq!(resolve(Some(swatch(u16::MAX))), Pair::default());
+    }
 
     #[test]
     fn palette_keys_are_distinct_literal_tints_including_the_cursor() {

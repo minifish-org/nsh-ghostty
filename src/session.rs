@@ -37,11 +37,11 @@ pub fn rgb8(value: u32) -> RgbColor {
 
 impl Session {
     #[cfg(test)]
-    pub fn new(tui: bool, clipboard: bool, dark: bool) -> Result<Self> {
-        Self::with_tokens(tui, clipboard, dark, &Tokens::default())
+    pub fn new(clipboard: bool, dark: bool) -> Result<Self> {
+        Self::with_tokens(clipboard, dark, &Tokens::default())
     }
 
-    pub fn with_tokens(tui: bool, clipboard: bool, dark: bool, tokens: &Tokens) -> Result<Self> {
+    pub fn with_tokens(clipboard: bool, dark: bool, tokens: &Tokens) -> Result<Self> {
         let mut vt = Terminal::new(TerminalOptions::default())?;
         vt.set_scrollback_max_lines(Some(10_000))?;
         vt.set_clipboard_write_policy(if clipboard {
@@ -53,11 +53,7 @@ impl Session {
         vt.set_kitty_image_from_file_allowed(false)?
             .set_kitty_image_from_shared_mem_allowed(false)?
             .set_kitty_image_temp_file_dir(None)?;
-        if tui {
-            vt.set_kitty_image_storage_limit(0)?;
-        } else {
-            graphics::set_png_decoder(Some(Box::new(RustPngDecoder::new())))?;
-        }
+        graphics::set_png_decoder(Some(Box::new(RustPngDecoder::new())))?;
         let mut mouse = mouse::Encoder::new()?;
         mouse.set_track_last_cell(true);
         let mut session = Self {
